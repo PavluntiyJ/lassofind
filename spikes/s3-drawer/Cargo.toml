@@ -1,0 +1,26 @@
+[package]
+name = "s3-drawer"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Spike S3: results drawer with child webviews (Tauri 2, WebView2)"
+
+# Standalone: not a member of the root workspace (root Cargo.toml excludes `spikes`).
+[workspace]
+
+[dependencies]
+vs-core = { path = "../../crates/vs-core" }
+tauri = { version = "2", features = ["unstable"] }
+serde_json = "1"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+xcap = "0.10"
+webview2-com = "0.38"
+windows = "0.61"
+tokio = { version = "1", features = ["sync", "time"] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[profile.dev.package."*"]
+opt-level = 2

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>tabbar</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, "Segoe UI", sans-serif; }
+  html, body { margin: 0; height: 100%; background: #181b22; color: #e8eaf0; overflow: hidden; user-select: none; }
+  #bar { display: flex; align-items: center; gap: 4px; padding: 6px 8px; height: 32px; }
+  button { font: inherit; font-size: 13px; padding: 5px 12px; border: 0; border-radius: 8px; background: #262b36; color: inherit; cursor: pointer; }
+  button.active { background: #8ab4ff; color: #0f1115; }
+  .sp { flex: 1; }
+  .ico { padding: 5px 8px; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <span id="tabs"></span>
+  <span class="sp"></span>
+  <button class="ico" data-nav="back" title="Back">&#8592;</button>
+  <button class="ico" data-nav="forward" title="Forward">&#8594;</button>
+  <button class="ico" data-nav="reload" title="Reload">&#8635;</button>
+  <button class="ico" data-nav="external" title="Open in browser">&#8599;</button>
+</div>
+<script>
+  const invoke = (...a) => window.__TAURI__.core.invoke(...a);
+  const tabs = document.getElementById("tabs");
+  // Called by the host via eval: setTabs([{id,name}], activeId)
+  window.setTabs = (list, active) => {
+    tabs.replaceChildren(...list.map((t) => {
+      const b = document.createElement("button");
+      b.textContent = t.name;
+      b.dataset.id = t.id;
+      b.className = t.id === active ? "active" : "";
+      b.onclick = () => invoke("switch_tab", { id: t.id });
+      return b;
+    }));
+  };
+  window.setActive = (id) => tabs.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.id === id));
+  document.querySelectorAll("[data-nav]").forEach((b) => (b.onclick = () => invoke("nav_action", { action: b.dataset.nav })));
+  window.__ready = true;
+</script>
+</body>
+</html>

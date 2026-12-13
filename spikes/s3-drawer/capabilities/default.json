@@ -1,0 +1,7 @@
+{
+  "identifier": "default",
+  "description": "Tab bar webview of the drawer window.",
+  "windows": ["drawer"],
+  "webviews": ["tabbar"],
+  "permissions": ["core:default"]
+}

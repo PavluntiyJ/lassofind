@@ -261,6 +261,14 @@ mod tests {
         assert_eq!(HANDOFF_TEMPLATE.matches(PAYLOAD_MARKER).count(), 1);
     }
 
+    /// Spike S2: Google Lens answers 403 when the POST carries a foreign
+    /// origin (Referer/Origin http://127.0.0.1). With `no-referrer` the
+    /// browser sends `Origin: null` and the upload is accepted. Do not relax.
+    #[test]
+    fn template_suppresses_referrer() {
+        assert!(HANDOFF_TEMPLATE.contains(r#"<meta name="referrer" content="no-referrer" />"#));
+    }
+
     #[test]
     fn renders_lens_page() {
         let reg = EngineRegistry::bundled().unwrap();
