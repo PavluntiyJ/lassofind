@@ -26,6 +26,8 @@ pub const PROTOCOL_VERSION: u32 = 1;
 
 /// The page template shared by every client.
 pub const HANDOFF_TEMPLATE: &str = include_str!("../../../shared/handoff/handoff.html");
+/// The DOM file-input injection script shared by embedded WebView clients.
+pub const INJECT_SCRIPT: &str = include_str!("../../../shared/handoff/inject.js");
 const PAYLOAD_MARKER: &str = "\"__VS_PAYLOAD__\"";
 
 /// Request-independent values substituted into engine URL templates.
@@ -224,14 +226,23 @@ pub fn native_result_url(
 
 /// Renders the self-submitting handoff page for a `form_post` payload.
 pub fn render_handoff_page(payload: &HandoffPayload) -> String {
+    HANDOFF_TEMPLATE.replacen(PAYLOAD_MARKER, &escape_json_for_script(payload), 1)
+}
+
+/// Renders the JS call that invokes [`INJECT_SCRIPT`] with an [`InjectPayload`].
+pub fn render_inject_script(payload: &InjectPayload) -> String {
+    let json = escape_json_for_script(payload);
+    format!("({INJECT_SCRIPT})({json})")
+}
+
+fn escape_json_for_script<T: Serialize>(value: &T) -> String {
     // serde_json never emits raw '<', '>' or '&' once escaped below, so the
-    // payload cannot close the surrounding <script> element.
-    let json = serde_json::to_string(payload)
+    // payload cannot close a surrounding <script> element.
+    serde_json::to_string(value)
         .unwrap_or_else(|_| "null".to_owned())
         .replace('<', "\\u003c")
         .replace('>', "\\u003e")
-        .replace('&', "\\u0026");
-    HANDOFF_TEMPLATE.replacen(PAYLOAD_MARKER, &json, 1)
+        .replace('&', "\\u0026")
 }
 
 #[cfg(test)]
@@ -321,5 +332,17 @@ mod tests {
         );
         assert!(native_result_url(&r, Some("javascript:alert(1)"), b"").is_err());
         assert!(native_result_url(&r, None, b"").is_err());
+    }
+
+    #[test]
+    fn renders_inject_script_safely() {
+        let reg = EngineRegistry::bundled().unwrap();
+        let mut p = inject_payload(reg.get("google_lens").unwrap(), &image(), &ctx()).unwrap();
+        p.input_selector = "</script><script>alert(1)</script>".into();
+        let js = render_inject_script(&p);
+        assert!(js.starts_with('('));
+        assert!(js.contains("window.__vsInject"));
+        assert!(js.contains("\"engineId\":\"google_lens\""));
+        assert!(!js.contains("</script><script>alert"));
     }
 }

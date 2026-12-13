@@ -3,6 +3,7 @@ import type { BlockMarker } from "./BlockMarker";
 import type { EngineId } from "./EngineId";
 import type { ImagePolicy } from "./ImagePolicy";
 import type { Strategy } from "./Strategy";
+import type { StrategyKind } from "./StrategyKind";
 
 export type EngineSpec = { id: EngineId, 
 /**
@@ -13,6 +14,11 @@ name: string, homepage: string, enabledByDefault: boolean, image: ImagePolicy,
  * Tried in order until one succeeds.
  */
 strategies: Array<Strategy>, 
+/**
+ * In the embedded drawer, try this strategy kind before the others
+ * (spike S3: Lens `form_post` hit captchas in a fresh profile).
+ */
+drawerFirst?: StrategyKind | null, 
 /**
  * URL fragments that mean the engine blocked us (captcha, consent wall).
  */

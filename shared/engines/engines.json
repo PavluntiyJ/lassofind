@@ -58,6 +58,7 @@
           "inputSelector": "input[type=file][name=encoded_image]"
         }
       ],
+      "drawerFirst": "inject_file_input",
       "blockMarkers": [
         { "urlContains": "/sorry/", "kind": "captcha" },
         { "urlContains": "consent.google.", "kind": "consent" }

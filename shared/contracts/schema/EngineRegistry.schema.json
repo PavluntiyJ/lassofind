@@ -68,6 +68,17 @@
             "$ref": "#/$defs/BlockMarker"
           }
         },
+        "drawerFirst": {
+          "description": "In the embedded drawer, try this strategy kind before the others\n(spike S3: Lens `form_post` hit captchas in a fresh profile).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrategyKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "enabledByDefault": {
           "type": "boolean",
           "default": false
@@ -353,6 +364,15 @@
             "type"
           ]
         }
+      ]
+    },
+    "StrategyKind": {
+      "type": "string",
+      "enum": [
+        "native_post",
+        "form_post",
+        "inject_file_input",
+        "url"
       ]
     },
     "UrlSearch": {

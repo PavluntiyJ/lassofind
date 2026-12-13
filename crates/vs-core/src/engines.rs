@@ -57,6 +57,10 @@ pub struct EngineSpec {
     pub image: ImagePolicy,
     /// Tried in order until one succeeds.
     pub strategies: Vec<Strategy>,
+    /// In the embedded drawer, try this strategy kind before the others
+    /// (spike S3: Lens `form_post` hit captchas in a fresh profile).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawer_first: Option<StrategyKind>,
     /// URL fragments that mean the engine blocked us (captcha, consent wall).
     #[serde(default)]
     pub block_markers: Vec<BlockMarker>,
@@ -309,6 +313,13 @@ impl EngineRegistry {
             for strategy in &engine.strategies {
                 validate_strategy(strategy).map_err(fail)?;
             }
+            if let Some(kind) = engine.drawer_first
+                && engine.strategy(kind).is_none()
+            {
+                return Err(fail(format!(
+                    "drawerFirst `{kind:?}` is not among the strategies"
+                )));
+            }
         }
         Ok(())
     }
@@ -415,6 +426,24 @@ mod tests {
         for id in ["yandex", "google_lens", "bing", "saucenao", "tineye"] {
             assert!(reg.get(id).is_some(), "missing engine {id}");
         }
+    }
+
+    #[test]
+    fn drawer_first_must_exist() {
+        let json = minimal(
+            r#"{"type":"form_post","action":"https://x","fileField":"f","encoding":"multipart"}"#,
+        )
+        .replace(
+            "\"strategies\"",
+            "\"drawerFirst\":\"native_post\",\"strategies\"",
+        );
+        let err = EngineRegistry::from_json(&json).unwrap_err();
+        assert!(err.to_string().contains("drawerFirst"), "{err}");
+        let reg = EngineRegistry::bundled().unwrap();
+        assert_eq!(
+            reg.get("google_lens").unwrap().drawer_first,
+            Some(StrategyKind::InjectFileInput)
+        );
     }
 
     #[test]

@@ -1,6 +1,9 @@
 //! OCR: recognise → clipboard → drawer text tab, or straight to the translator.
 
 use tauri::AppHandle;
+use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_opener::OpenerExt;
+use vs_core::translate::{TranslateAction, translate_action};
 
 use crate::actions::Captured;
 
@@ -8,16 +11,74 @@ pub(crate) fn init(_app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-pub(crate) fn run(_app: &AppHandle, _captured: &Captured, _translate: bool) -> Result<(), String> {
-    Err("OCR is not implemented yet".into())
+const NO_ENGINE: &str = "Распознавание текста недоступно: не найден ни один движок OCR. \
+Добавьте язык с поддержкой оптического распознавания: Параметры Windows → Время и язык → \
+Язык и регион → Добавить язык (в параметрах языка должна быть включена функция \
+«Оптическое распознавание символов»), затем повторите попытку.";
+
+pub(crate) fn run(app: &AppHandle, captured: &Captured, translate: bool) -> Result<(), String> {
+    let settings = crate::settings_store::current(app);
+    let engine = vs_platform::available_ocr_engines()
+        .into_iter()
+        .next()
+        .ok_or_else(|| NO_ENGINE.to_owned())?;
+    let result = engine
+        .recognize(&captured.image, &settings.ocr_languages)
+        .map_err(|e| format!("Не удалось распознать текст: {e}"))?;
+    let text = result.text().trim().to_owned();
+    if text.is_empty() {
+        return Err("Текст не найден".into());
+    }
+    if settings.copy_ocr_text {
+        copy(app, &text)?;
+    }
+    if translate {
+        open_translator(app, &text)
+    } else {
+        crate::drawer::show_text(app, text, engine.name().to_owned(), &captured.monitor)
+    }
 }
 
-#[tauri::command]
-pub(crate) fn ocr_copy(_app: AppHandle, _text: String) -> Result<(), String> {
-    Err("not implemented yet".into())
+fn copy(app: &AppHandle, text: &str) -> Result<(), String> {
+    app.clipboard()
+        .write_text(text.to_owned())
+        .map_err(|e| format!("Не удалось скопировать в буфер обмена: {e}"))
 }
 
+fn open_url(app: &AppHandle, url: &str) -> Result<(), String> {
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| format!("Не удалось открыть переводчик: {e}"))
+}
+
+/// Opens the configured translator for `text` in the system browser.
+fn open_translator(app: &AppHandle, text: &str) -> Result<(), String> {
+    let settings = crate::settings_store::current(app);
+    let action = translate_action(
+        settings.translate_provider,
+        text,
+        &settings.translate_target.0,
+    );
+    match action {
+        TranslateAction::OpenUrl { url } => open_url(app, &url),
+        TranslateAction::CopyThenOpen { url, text } => {
+            copy(app, &text)?;
+            open_url(app, &url)
+        }
+    }
+}
+
+/// Copies (possibly edited) text from the drawer's text tab.
 #[tauri::command]
-pub(crate) fn ocr_translate(_app: AppHandle, _text: String) -> Result<(), String> {
-    Err("not implemented yet".into())
+pub(crate) fn ocr_copy(app: AppHandle, text: String) -> Result<(), String> {
+    copy(&app, &text)
+}
+
+/// Translates (possibly edited) text from the drawer's text tab.
+#[tauri::command]
+pub(crate) fn ocr_translate(app: AppHandle, text: String) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("Текст не найден".into());
+    }
+    open_translator(&app, &text)
 }

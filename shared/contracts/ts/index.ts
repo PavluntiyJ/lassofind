@@ -34,6 +34,7 @@ export type * from "./ResultMode";
 export type * from "./Selection";
 export type * from "./Settings";
 export type * from "./Strategy";
+export type * from "./StrategyKind";
 export type * from "./TabContent";
 export type * from "./TabStatus";
 export type * from "./TranslateAction";

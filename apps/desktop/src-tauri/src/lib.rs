@@ -13,9 +13,6 @@
 //! | `ocr_flow`       | OCR, clipboard, translate                                   |
 //! | `drawer`         | results drawer window, tabs, child webviews                 |
 
-// MVP scaffold: modules are filled in parallel; removed at integration.
-#![allow(dead_code)]
-
 use serde::Serialize;
 use tauri::{AppHandle, Manager, WindowEvent};
 use vs_core::engines::{EngineRegistry, EngineSpec};
@@ -73,6 +70,11 @@ fn app_status(app: AppHandle, state: tauri::State<'_, AppState>) -> AppStatus {
 #[tauri::command]
 fn list_engines(state: tauri::State<'_, AppState>) -> Vec<EngineSpec> {
     state.registry.engines.clone()
+}
+
+#[tauri::command]
+fn trigger_capture(app: AppHandle) {
+    request_capture(&app);
 }
 
 /// Entry point for every capture trigger (hotkey, tray, CLI).
@@ -149,6 +151,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_status,
             list_engines,
+            trigger_capture,
             settings_store::get_settings,
             settings_store::set_settings,
             overlay::overlay_ready,

@@ -14,4 +14,6 @@ export const api = {
   status: () => invoke<AppStatus>("app_status"),
   engines: () => invoke<EngineSpec[]>("list_engines"),
   settings: () => invoke<Settings>("get_settings"),
+  setSettings: (settings: Settings) => invoke<Settings>("set_settings", { settings }),
+  triggerCapture: () => invoke<void>("trigger_capture"),
 };
