@@ -1,0 +1,164 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DrawerState",
+  "description": "Emitted to the drawer UI as `drawer:state` after every change.",
+  "type": "object",
+  "properties": {
+    "active": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tabs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DrawerTab"
+      }
+    }
+  },
+  "required": [
+    "tabs"
+  ],
+  "$defs": {
+    "BlockKind": {
+      "type": "string",
+      "enum": [
+        "captcha",
+        "consent",
+        "blocked"
+      ]
+    },
+    "DrawerTab": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "$ref": "#/$defs/TabContent"
+        },
+        "id": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/TabStatus"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "content",
+        "status"
+      ]
+    },
+    "EngineId": {
+      "description": "Stable engine identifier, e.g. `yandex`, `google_lens`.",
+      "type": "string"
+    },
+    "TabContent": {
+      "oneOf": [
+        {
+          "description": "An engine's results page in an embedded webview.",
+          "type": "object",
+          "properties": {
+            "engineId": {
+              "$ref": "#/$defs/EngineId"
+            },
+            "type": {
+              "type": "string",
+              "const": "engine"
+            }
+          },
+          "required": [
+            "type",
+            "engineId"
+          ]
+        },
+        {
+          "description": "Recognised text, rendered by the drawer UI itself.",
+          "type": "object",
+          "properties": {
+            "engine": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "text"
+            }
+          },
+          "required": [
+            "type",
+            "text",
+            "engine"
+          ]
+        }
+      ]
+    },
+    "TabStatus": {
+      "description": "State of one drawer tab.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "loading"
+            }
+          },
+          "required": [
+            "state"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "ready"
+            }
+          },
+          "required": [
+            "state"
+          ]
+        },
+        {
+          "description": "Captcha, consent wall or block page detected (URL or DOM probe).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/BlockKind"
+            },
+            "state": {
+              "type": "string",
+              "const": "blocked"
+            }
+          },
+          "required": [
+            "state",
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "state": {
+              "type": "string",
+              "const": "error"
+            }
+          },
+          "required": [
+            "state",
+            "message"
+          ]
+        }
+      ]
+    }
+  }
+}

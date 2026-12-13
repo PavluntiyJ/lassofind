@@ -3,6 +3,21 @@
   "title": "Settings",
   "type": "object",
   "properties": {
+    "browserOnlyEngines": {
+      "description": "Engines that always open in the system browser, even in drawer mode.\nSpike S3: Google Lens hits captchas in a fresh embedded profile.",
+      "type": "array",
+      "default": [
+        "google_lens"
+      ],
+      "items": {
+        "$ref": "#/$defs/EngineId"
+      }
+    },
+    "copyOcrText": {
+      "description": "Copy recognised text to the clipboard right away.",
+      "type": "boolean",
+      "default": true
+    },
     "disabledEngines": {
       "type": "array",
       "default": [

@@ -1,0 +1,20 @@
+[package]
+name = "vs-search"
+description = "Sends a selected image to search engines: native POST, one-shot loopback handoff pages, inject plans."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+vs-core.workspace = true
+base64.workspace = true
+getrandom = "0.3"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ureq = "3"
+
+[lints]
+workspace = true

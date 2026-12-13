@@ -1,0 +1,174 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OverlayArm",
+  "description": "Sent to an overlay window (event `overlay:arm`) right after a capture.\nThe page loads `frameUrl`, then calls `overlay_ready(epoch)`; only then\nis the window shown (spike S1: no white flash).",
+  "type": "object",
+  "properties": {
+    "actions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ActionButton"
+      }
+    },
+    "epoch": {
+      "description": "Increments on every capture; stale replies are ignored.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "frameUrl": {
+      "description": "Uncompressed frame of this monitor, served from memory.",
+      "type": "string"
+    },
+    "monitor": {
+      "$ref": "#/$defs/MonitorInfo"
+    }
+  },
+  "required": [
+    "epoch",
+    "monitor",
+    "frameUrl",
+    "actions"
+  ],
+  "$defs": {
+    "ActionButton": {
+      "description": "One button of the glass action bar, in display order.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ActionKind"
+        },
+        "label": {
+          "type": "string"
+        },
+        "shortcut": {
+          "description": "Single keyboard key that triggers the button while the bar is shown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "label",
+        "action"
+      ]
+    },
+    "ActionKind": {
+      "description": "What the user asked to do with the selected region.",
+      "oneOf": [
+        {
+          "description": "Reverse image search with one engine.",
+          "type": "object",
+          "properties": {
+            "engineId": {
+              "$ref": "#/$defs/EngineId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "search"
+            }
+          },
+          "required": [
+            "kind",
+            "engineId"
+          ]
+        },
+        {
+          "description": "Recognise text and show it (copied to the clipboard when enabled).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ocr"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Recognise text, then open it in the translator.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "translate"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "EngineId": {
+      "description": "Stable engine identifier, e.g. `yandex`, `google_lens`.",
+      "type": "string"
+    },
+    "MonitorId": {
+      "description": "Stable monitor key. Built from the OS device/connector name, never from\nan enumeration index, so hot-plugging does not reshuffle windows.",
+      "type": "string"
+    },
+    "MonitorInfo": {
+      "type": "object",
+      "properties": {
+        "bounds": {
+          "description": "Physical-pixel bounds on the virtual desktop.",
+          "$ref": "#/$defs/PhysicalRect"
+        },
+        "id": {
+          "$ref": "#/$defs/MonitorId"
+        },
+        "isPrimary": {
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Human-readable name for settings/diagnostics.",
+          "type": "string"
+        },
+        "scaleFactor": {
+          "description": "DPI scale (1.0 = 96 DPI on Windows).",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "bounds",
+        "scaleFactor",
+        "isPrimary"
+      ]
+    },
+    "PhysicalRect": {
+      "type": "object",
+      "properties": {
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "x": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "y": {
+          "type": "integer",
+          "format": "int32"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ]
+    }
+  }
+}

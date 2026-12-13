@@ -1,18 +1,36 @@
-//! Visual Search desktop shell: tray, global hotkey, single instance and the
-//! IPC commands used by the web UI. Capture/overlay land in the Windows MVP
-//! (see docs/architecture.md §5).
+//! Visual Search desktop shell. This file only wires modules together; each
+//! module owns its state (`app.manage`) and its IPC commands.
+//!
+//! | Module           | Owns                                                        |
+//! |------------------|-------------------------------------------------------------|
+//! | `tray`           | tray icon and menu                                          |
+//! | `hotkey`         | global shortcut registration and rebinding                  |
+//! | `display`        | display-change watcher → `overlay::reconcile`               |
+//! | `settings_store` | settings file, `get_settings` / `set_settings`, autostart   |
+//! | `overlay`        | overlay window pool, capture, frame protocol, selection     |
+//! | `actions`        | routes an overlay choice to search or OCR                   |
+//! | `search_flow`    | engine search through `vs-search`, browser or drawer        |
+//! | `ocr_flow`       | OCR, clipboard, translate                                   |
+//! | `drawer`         | results drawer window, tabs, child webviews                 |
 
-use std::sync::Mutex;
+// MVP scaffold: modules are filled in parallel; removed at integration.
+#![allow(dead_code)]
 
 use serde::Serialize;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, WindowEvent};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri::{AppHandle, Manager, WindowEvent};
 use vs_core::engines::{EngineRegistry, EngineSpec};
-use vs_core::platform::{Accelerator, CaptureCapabilities, HotkeySupport};
-use vs_core::settings::Settings;
+use vs_core::platform::{CaptureCapabilities, HotkeySupport};
 use vs_platform::session::{self, SessionKind};
+
+mod actions;
+mod display;
+mod drawer;
+mod hotkey;
+mod ocr_flow;
+mod overlay;
+mod search_flow;
+mod settings_store;
+mod tray;
 
 /// CLI argument that triggers a capture in the running instance. On Wayland
 /// without the GlobalShortcuts portal this is how users bind a shortcut.
@@ -20,11 +38,10 @@ pub const CAPTURE_ARG: &str = "capture";
 /// Start without showing the settings window (autostart).
 pub const MINIMIZED_ARG: &str = "--minimized";
 
-struct AppState {
-    registry: EngineRegistry,
-    settings: Mutex<Settings>,
-    hotkey_error: Mutex<Option<String>>,
-    session: SessionKind,
+/// Immutable app-wide facts. Mutable state lives in the owning modules.
+pub(crate) struct AppState {
+    pub registry: EngineRegistry,
+    pub session: SessionKind,
 }
 
 #[derive(Debug, Serialize)]
@@ -38,21 +55,14 @@ struct AppStatus {
     ocr_engines: Vec<String>,
 }
 
-fn hotkey_support(session: SessionKind) -> HotkeySupport {
-    match session {
-        SessionKind::Wayland => HotkeySupport::ExternalOnly,
-        _ => HotkeySupport::Native,
-    }
-}
-
 #[tauri::command]
 fn app_status(app: AppHandle, state: tauri::State<'_, AppState>) -> AppStatus {
     AppStatus {
         version: app.package_info().version.to_string(),
         session: format!("{:?}", state.session),
         capture: vs_platform::default_capturer().capabilities(),
-        hotkey: hotkey_support(state.session),
-        hotkey_error: state.hotkey_error.lock().ok().and_then(|e| e.clone()),
+        hotkey: hotkey::support(state.session),
+        hotkey_error: hotkey::last_error(&app),
         ocr_engines: vs_platform::available_ocr_engines()
             .iter()
             .map(|e| e.name().to_owned())
@@ -65,80 +75,17 @@ fn list_engines(state: tauri::State<'_, AppState>) -> Vec<EngineSpec> {
     state.registry.engines.clone()
 }
 
-#[tauri::command]
-fn get_settings(state: tauri::State<'_, AppState>) -> Settings {
-    state.settings.lock().map(|s| s.clone()).unwrap_or_default()
-}
-
 /// Entry point for every capture trigger (hotkey, tray, CLI).
-fn request_capture(app: &AppHandle) {
-    // The overlay pipeline arrives with the Windows MVP; for now the trigger
-    // path is wired end to end and observable from the UI.
-    let _ = app.emit("capture-requested", ());
+pub(crate) fn request_capture(app: &AppHandle) {
+    overlay::start_capture(app);
 }
 
-fn show_main(app: &AppHandle) {
+pub(crate) fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
-}
-
-fn register_hotkey(app: &AppHandle) -> Result<(), String> {
-    let state = app.state::<AppState>();
-    if hotkey_support(state.session) != HotkeySupport::Native {
-        return Err(format!(
-            "Global shortcuts are not available in this session; bind `visual-search {CAPTURE_ARG}` to a system shortcut instead."
-        ));
-    }
-    let hotkey = state
-        .settings
-        .lock()
-        .map(|s| s.hotkey.clone())
-        .map_err(|e| e.to_string())?;
-    let accel: Accelerator = hotkey.parse().map_err(|e| format!("{hotkey}: {e}"))?;
-    app.global_shortcut()
-        .on_shortcut(accel.to_string().as_str(), |app, _shortcut, event| {
-            if event.state == ShortcutState::Pressed {
-                request_capture(app);
-            }
-        })
-        .map_err(|e| format!("{accel} could not be registered (taken by another app?): {e}"))
-}
-
-fn build_tray(app: &tauri::App) -> tauri::Result<()> {
-    let capture = MenuItem::with_id(app, "capture", "Найти на экране", true, None::<&str>)?;
-    let settings = MenuItem::with_id(app, "settings", "Настройки", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
-    let separator = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&capture, &settings, &separator, &quit])?;
-
-    let mut tray = TrayIconBuilder::with_id("main")
-        .tooltip("Visual Search")
-        .menu(&menu)
-        .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "capture" => request_capture(app),
-            "settings" => show_main(app),
-            "quit" => app.exit(0),
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                request_capture(tray.app_handle());
-            }
-        });
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
-    }
-    tray.build(app)?;
-    Ok(())
 }
 
 pub fn run() {
@@ -161,21 +108,27 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![MINIMIZED_ARG]),
+        ))
+        .register_asynchronous_uri_scheme_protocol(overlay::FRAME_SCHEME, overlay::frame_protocol)
         .manage(AppState {
             registry,
-            settings: Mutex::new(Settings::default()),
-            hotkey_error: Mutex::new(None),
             session: session::detect(),
         })
         .setup(|app| {
-            build_tray(app)?;
+            settings_store::init(app)?;
+            tray::init(app)?;
+            hotkey::init(app)?;
+            overlay::init(app)?;
+            drawer::init(app)?;
+            ocr_flow::init(app)?;
+            search_flow::init(app)?;
+            display::init(app)?;
+
             let handle = app.handle().clone();
-            if let Err(e) = register_hotkey(&handle) {
-                eprintln!("visual-search: {e}");
-                if let Ok(mut slot) = app.state::<AppState>().hotkey_error.lock() {
-                    *slot = Some(e);
-                }
-            }
             let args: Vec<String> = std::env::args().collect();
             if args.iter().any(|a| a == CAPTURE_ARG) {
                 request_capture(&handle);
@@ -196,7 +149,19 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_status,
             list_engines,
-            get_settings
+            settings_store::get_settings,
+            settings_store::set_settings,
+            overlay::overlay_ready,
+            overlay::overlay_submit,
+            overlay::overlay_cancel,
+            drawer::drawer_get_state,
+            drawer::drawer_select_tab,
+            drawer::drawer_close_tab,
+            drawer::drawer_nav,
+            drawer::drawer_open_external,
+            drawer::drawer_hide,
+            ocr_flow::ocr_copy,
+            ocr_flow::ocr_translate,
         ])
         .run(tauri::generate_context!());
 

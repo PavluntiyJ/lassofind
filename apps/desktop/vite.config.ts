@@ -11,6 +11,15 @@ export default defineConfig({
     outDir: "build",
     target: "es2022",
     sourcemap: false,
+    // One page per window kind: settings, overlay (per monitor), drawer UI.
+    // Paths are relative to the Vite root (this folder).
+    rollupOptions: {
+      input: {
+        main: "index.html",
+        overlay: "overlay.html",
+        drawer: "drawer.html",
+      },
+    },
   },
   test: {
     include: ["src/**/*.test.ts"],

@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "ui",
+  "description": "App pages of the overlay windows and the drawer UI webview. Engine webviews load remote pages and get no capability.",
+  "windows": ["overlay-*"],
+  "webviews": ["drawer-ui"],
+  "permissions": ["core:default"]
+}

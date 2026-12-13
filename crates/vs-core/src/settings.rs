@@ -46,6 +46,11 @@ pub struct Settings {
     pub ocr_languages: Vec<LanguageTag>,
     pub webview_profile: WebviewProfile,
     pub launch_at_login: bool,
+    /// Engines that always open in the system browser, even in drawer mode.
+    /// Spike S3: Google Lens hits captchas in a fresh embedded profile.
+    pub browser_only_engines: Vec<EngineId>,
+    /// Copy recognised text to the clipboard right away.
+    pub copy_ocr_text: bool,
 }
 
 impl Settings {
@@ -66,6 +71,8 @@ impl Default for Settings {
             ocr_languages: vec![LanguageTag("ru".to_owned()), LanguageTag("en".to_owned())],
             webview_profile: WebviewProfile::default(),
             launch_at_login: false,
+            browser_only_engines: ids(&["google_lens"]),
+            copy_ocr_text: true,
         }
     }
 }
@@ -80,7 +87,12 @@ mod tests {
         let s = Settings::default();
         assert!(s.hotkey.parse::<Accelerator>().is_ok());
         let reg = crate::engines::EngineRegistry::bundled().unwrap();
-        for id in s.engine_order.iter().chain(&s.disabled_engines) {
+        for id in s
+            .engine_order
+            .iter()
+            .chain(&s.disabled_engines)
+            .chain(&s.browser_only_engines)
+        {
             assert!(reg.get(id.as_str()).is_some(), "unknown engine {id}");
         }
     }

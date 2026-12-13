@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use vs_core::actions::{DrawerState, OverlayArm, OverlaySubmit};
 use vs_core::engines::EngineRegistry;
 use vs_core::geometry::{DisplayLayout, Selection};
 use vs_core::handoff::{HandoffPayload, InjectPayload};
@@ -72,6 +73,9 @@ fn generate(out: &Path) -> Result<(), String> {
         CaptureCapabilities,
         HotkeySupport,
         TranslateAction,
+        OverlayArm,
+        OverlaySubmit,
+        DrawerState,
     );
 
     // Barrel file so clients can `import type { ... } from ".../contracts/ts"`.

@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OverlaySubmit",
+  "description": "The user's choice, sent with `overlay_submit`. Coordinates are physical\npixels relative to the monitor's frame.",
+  "type": "object",
+  "properties": {
+    "action": {
+      "$ref": "#/$defs/ActionKind"
+    },
+    "epoch": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "monitorId": {
+      "$ref": "#/$defs/MonitorId"
+    },
+    "selection": {
+      "$ref": "#/$defs/Selection"
+    }
+  },
+  "required": [
+    "epoch",
+    "monitorId",
+    "selection",
+    "action"
+  ],
+  "$defs": {
+    "ActionKind": {
+      "description": "What the user asked to do with the selected region.",
+      "oneOf": [
+        {
+          "description": "Reverse image search with one engine.",
+          "type": "object",
+          "properties": {
+            "engineId": {
+              "$ref": "#/$defs/EngineId"
+            },
+            "kind": {
+              "type": "string",
+              "const": "search"
+            }
+          },
+          "required": [
+            "kind",
+            "engineId"
+          ]
+        },
+        {
+          "description": "Recognise text and show it (copied to the clipboard when enabled).",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ocr"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Recognise text, then open it in the translator.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "translate"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "EngineId": {
+      "description": "Stable engine identifier, e.g. `yandex`, `google_lens`.",
+      "type": "string"
+    },
+    "MonitorId": {
+      "description": "Stable monitor key. Built from the OS device/connector name, never from\nan enumeration index, so hot-plugging does not reshuffle windows.",
+      "type": "string"
+    },
+    "PhysicalPoint": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "y": {
+          "type": "integer",
+          "format": "int32"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ]
+    },
+    "PhysicalRect": {
+      "type": "object",
+      "properties": {
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "x": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "y": {
+          "type": "integer",
+          "format": "int32"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ]
+    },
+    "Selection": {
+      "description": "A user selection, in physical pixels **relative to the captured frame**\nof one monitor (top-left of the monitor is 0,0).",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "rect"
+            },
+            "rect": {
+              "$ref": "#/$defs/PhysicalRect"
+            }
+          },
+          "required": [
+            "kind",
+            "rect"
+          ]
+        },
+        {
+          "description": "Free-form outline; implicitly closed.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "lasso"
+            },
+            "points": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PhysicalPoint"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "points"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -17,4 +17,13 @@ engineOrder: Array<EngineId>, disabledEngines: Array<EngineId>, translateProvide
 /**
  * Target language for translation.
  */
-translateTarget: LanguageTag, ocrLanguages: Array<LanguageTag>, webviewProfile: WebviewProfile, launchAtLogin: boolean, };
+translateTarget: LanguageTag, ocrLanguages: Array<LanguageTag>, webviewProfile: WebviewProfile, launchAtLogin: boolean, 
+/**
+ * Engines that always open in the system browser, even in drawer mode.
+ * Spike S3: Google Lens hits captchas in a fresh embedded profile.
+ */
+browserOnlyEngines: Array<EngineId>, 
+/**
+ * Copy recognised text to the clipboard right away.
+ */
+copyOcrText: boolean, };

@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod actions;
 pub mod engines;
 pub mod geometry;
 pub mod handoff;

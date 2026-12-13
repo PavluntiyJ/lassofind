@@ -25,7 +25,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; img-src 'self' data: blob: vsframe: http://vsframe.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src ipc: http://ipc.localhost vsframe: http://vsframe.localhost"
     }
   },
   "bundle": {
@@ -42,11 +42,18 @@
       "icons/icon.ico"
     ],
     "windows": {
-      "webviewInstallMode": { "type": "downloadBootstrapper" },
-      "nsis": { "installMode": "currentUser" }
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      }
     },
     "linux": {
-      "deb": { "depends": ["tesseract-ocr"], "recommends": ["tesseract-ocr-rus"] }
+      "deb": {
+        "depends": ["tesseract-ocr"],
+        "recommends": ["tesseract-ocr-rus"]
+      }
     }
   }
 }
