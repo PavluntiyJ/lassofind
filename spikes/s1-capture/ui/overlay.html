@@ -1,0 +1,122 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>overlay</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; cursor: crosshair; }
+  #frame, #canvas { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; display: none; }
+  #solid { position: fixed; inset: 0; display: none; }
+  #marker { position: fixed; left: 0; top: 0; width: 16px; height: 16px; background: transparent; z-index: 10; }
+</style>
+</head>
+<body>
+<img id="frame" alt="">
+<canvas id="canvas"></canvas>
+<div id="solid"></div>
+<div id="marker"></div>
+<script>
+  // Spike S1 overlay page. Rust drives it with window.eval("__s1.*(...)").
+  const { invoke } = window.__TAURI__.core;
+  const label = window.__TAURI_INTERNALS__.metadata.currentWindow.label;
+  const $ = (id) => document.getElementById(id);
+  const canvas = $('canvas');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  let rafWhileHidden = 0;
+
+  function report(kind, epoch, extra) {
+    invoke('overlay_event', { ev: { label, epoch, kind, t: performance.now(), ...extra } }).catch(() => {});
+  }
+
+  function resourceMs(url) {
+    const e = performance.getEntriesByName(url).pop();
+    performance.clearResourceTimings();
+    return e ? { fetchMs: e.responseEnd - e.startTime, ttfbMs: e.responseStart - e.startTime } : {};
+  }
+
+  // WebView2 shared-memory delivery (Transport::Shared).
+  window.chrome?.webview?.addEventListener('sharedbufferreceived', (e) => {
+    const m = e.additionalData;
+    const buf = e.getBuffer();
+    window.__s1.load(m, buf).finally(() => window.chrome.webview.releaseBuffer(buf));
+  });
+
+  window.__s1 = {
+    async load(m, sharedBuf) {
+      // m: { epoch, url, kind: 'img'|'rgba'|'shared', width, height, marker: [r,g,b] }
+      const t0 = performance.now();
+      const visibility = document.visibilityState;
+      try {
+        let tFetched = t0;
+        let swap;
+        if (m.kind === 'rgba' || m.kind === 'shared') {
+          const buf = sharedBuf ?? await (await fetch(m.url)).arrayBuffer();
+          tFetched = performance.now();
+          const data = new ImageData(new Uint8ClampedArray(buf), m.width, m.height);
+          swap = () => {
+            if (canvas.width !== m.width || canvas.height !== m.height) {
+              canvas.width = m.width; canvas.height = m.height;
+            }
+            ctx.putImageData(data, 0, 0);
+            canvas.style.display = 'block';
+            $('frame').style.display = 'none';
+          };
+        } else {
+          const img = new Image();
+          img.id = 'frame';
+          img.decoding = 'async';
+          img.src = m.url;
+          await img.decode();
+          swap = () => {
+            img.style.display = 'block';
+            $('frame').replaceWith(img);
+            canvas.style.display = 'none';
+          };
+        }
+        const tDecoded = performance.now();
+        swap();
+        $('solid').style.display = 'none';
+        $('marker').style.background = `rgb(${m.marker.join(',')})`;
+        const tSwapped = performance.now();
+        const net = sharedBuf ? {} : resourceMs(m.url);
+        report('ready', m.epoch, {
+          visibility, loadMs: tDecoded - t0, swapMs: tSwapped - tDecoded,
+          fetchMs: net.fetchMs ?? (tFetched - t0), ttfbMs: net.ttfbMs ?? null,
+        });
+        // raf = the swap is in the next frame; painted = that frame was produced (double rAF).
+        requestAnimationFrame(() => {
+          report('raf', m.epoch, { sinceStartMs: performance.now() - t0, visibility: document.visibilityState });
+          requestAnimationFrame(() => report('painted', m.epoch, { sinceStartMs: performance.now() - t0 }));
+        });
+      } catch (e) {
+        report('error', m.epoch, { message: String(e) });
+      }
+    },
+    // Release frame memory and go back to black (called on hide).
+    clear() {
+      const img = $('frame');
+      img.removeAttribute('src');
+      img.style.display = 'none';
+      canvas.width = 1; canvas.height = 1; canvas.style.display = 'none';
+      $('solid').style.display = 'none';
+      $('marker').style.background = 'transparent';
+    },
+    solid(color, epoch) {
+      $('solid').style.background = color;
+      $('solid').style.display = 'block';
+      $('marker').style.background = color;
+      requestAnimationFrame(() => report('raf', epoch, {}));
+    },
+    info() {
+      report('info', -1, {
+        dpr: window.devicePixelRatio, innerWidth, innerHeight,
+        screen: [screen.width, screen.height], ua: navigator.userAgent,
+      });
+    },
+  };
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') report('dismiss', -1, {}); });
+  document.addEventListener('visibilitychange',() => report('visibility', -1, { visibility: document.visibilityState }));
+  report('loaded', -1, { visibility: document.visibilityState, dpr: window.devicePixelRatio });
+</script>
+</body>
+</html>

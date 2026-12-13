@@ -76,20 +76,60 @@ impl ScreenCapturer for XcapCapturer {
     }
 
     fn capture_all(&self) -> PlatformResult<Vec<MonitorFrame>> {
-        let monitors = xcap::Monitor::all().map_err(backend_err)?;
-        if monitors.is_empty() {
+        let layout = self.layout()?;
+        if layout.monitors.is_empty() {
             return Err(PlatformError::Unsupported("no monitors reported".into()));
         }
-        // Sequential: `xcap::Monitor` holds a raw HMONITOR on Windows and is
-        // neither Send nor Sync. Spike S1 measures whether a parallel
-        // (per-thread enumeration or DXGI) backend is worth it.
-        monitors
-            .iter()
-            .map(|m| {
-                let monitor = monitor_info(m)?;
-                let image = m.capture_image().map_err(backend_err)?;
-                Ok(MonitorFrame { monitor, image })
-            })
-            .collect()
+        // Wayland portals capture the whole desktop per request; keep it serial.
+        if self.session.is_wayland() || layout.monitors.len() == 1 {
+            return layout
+                .monitors
+                .into_iter()
+                .map(|monitor| {
+                    Ok(MonitorFrame {
+                        image: capture_one(&monitor.id)?,
+                        monitor,
+                    })
+                })
+                .collect();
+        }
+        // One thread per monitor. `xcap::Monitor` holds a raw HMONITOR on
+        // Windows and is not Send, so each thread enumerates on its own and
+        // finds its monitor by id. Spike S1: 2×1440p 43 ms serial → 32 ms.
+        std::thread::scope(|s| {
+            let jobs: Vec<_> = layout
+                .monitors
+                .into_iter()
+                .map(|monitor| {
+                    let handle = s.spawn({
+                        let id = monitor.id.clone();
+                        move || capture_one(&id)
+                    });
+                    (monitor, handle)
+                })
+                .collect();
+            jobs.into_iter()
+                .map(|(monitor, handle)| {
+                    let image = handle
+                        .join()
+                        .map_err(|_| PlatformError::Backend("capture thread panicked".into()))??;
+                    Ok(MonitorFrame { monitor, image })
+                })
+                .collect()
+        })
     }
+}
+
+/// Captures the monitor with this id, enumerating on the calling thread.
+fn capture_one(id: &MonitorId) -> PlatformResult<image::RgbaImage> {
+    let monitors = xcap::Monitor::all().map_err(backend_err)?;
+    for m in &monitors {
+        if monitor_info(m)?.id == *id {
+            return m.capture_image().map_err(backend_err);
+        }
+    }
+    Err(PlatformError::Missing(format!(
+        "monitor {} disappeared",
+        id.0
+    )))
 }

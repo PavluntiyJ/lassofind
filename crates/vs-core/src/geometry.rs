@@ -314,6 +314,69 @@ mod tests {
         );
     }
 
+    /// Spike S1: mixed DPI and negative origins. The overlay of each monitor
+    /// reports monitor-relative physical pixels; the frame of that monitor is
+    /// cropped directly, and global coordinates are only bounds + offset.
+    #[test]
+    fn mixed_dpi_negative_origin_selection() {
+        let layout = DisplayLayout {
+            monitors: vec![
+                mon("A", 0, 0, 2560, 1440, 1.0),
+                mon("B", -2880, -300, 2880, 1620, 1.5),
+            ],
+        };
+        let b = layout.get(&MonitorId("B".into())).expect("B");
+        // CSS (100, 40) at 150% → physical (150, 60) inside B.
+        let local = PhysicalRect::new(150, 60, 300, 200);
+        let sel = Selection::Rect { rect: local };
+        assert_eq!(sel.crop_rect(2880, 1620), Some(local));
+        let global = PhysicalRect::new(b.bounds.x + local.x, b.bounds.y + local.y, 300, 200);
+        assert_eq!(global.x, -2730);
+        assert_eq!(global.y, -240);
+        assert_eq!(
+            layout
+                .monitor_at(PhysicalPoint {
+                    x: global.x,
+                    y: global.y
+                })
+                .map(|m| m.id.0.as_str()),
+            Some("B")
+        );
+        assert_eq!(
+            global.relative_to(PhysicalPoint {
+                x: b.bounds.x,
+                y: b.bounds.y
+            }),
+            local
+        );
+        assert_eq!(
+            layout.virtual_bounds(),
+            Some(PhysicalRect::new(-2880, -300, 5440, 1740))
+        );
+        // A drag running off the right edge of B is clipped to B's frame.
+        let edge = Selection::Rect {
+            rect: PhysicalRect::new(2800, 1500, 400, 400),
+        };
+        assert_eq!(
+            edge.crop_rect(2880, 1620),
+            Some(PhysicalRect::new(2800, 1500, 80, 120))
+        );
+    }
+
+    /// A pure scale change (125% → 150%, same bounds) must reach the overlay pool.
+    #[test]
+    fn diff_reports_scale_only_change() {
+        let before = DisplayLayout {
+            monitors: vec![mon("A", 0, 0, 2560, 1440, 1.25)],
+        };
+        let after = DisplayLayout {
+            monitors: vec![mon("A", 0, 0, 2560, 1440, 1.5)],
+        };
+        let d = before.diff(&after);
+        assert!(d.added.is_empty() && d.removed.is_empty());
+        assert_eq!(d.changed.len(), 1);
+    }
+
     #[test]
     fn rect_math_does_not_overflow_at_extremes() {
         let r = PhysicalRect::new(i32::MAX - 1, 0, u32::MAX, 10);
