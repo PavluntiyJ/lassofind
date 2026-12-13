@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "InjectPayload",
+  "type": "object",
+  "properties": {
+    "clickBefore": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "engineId": {
+      "$ref": "#/$defs/EngineId"
+    },
+    "filename": {
+      "type": "string"
+    },
+    "imageBase64": {
+      "type": "string"
+    },
+    "inputSelector": {
+      "type": "string"
+    },
+    "mime": {
+      "type": "string"
+    },
+    "pageUrl": {
+      "type": "string"
+    },
+    "protocolVersion": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "waitTimeoutMs": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "protocolVersion",
+    "engineId",
+    "pageUrl",
+    "clickBefore",
+    "inputSelector",
+    "waitTimeoutMs",
+    "filename",
+    "mime",
+    "imageBase64"
+  ],
+  "$defs": {
+    "EngineId": {
+      "description": "Stable engine identifier, e.g. `yandex`, `google_lens`.",
+      "type": "string"
+    }
+  }
+}

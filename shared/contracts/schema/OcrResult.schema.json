@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OcrResult",
+  "type": "object",
+  "properties": {
+    "languages": {
+      "description": "Languages actually used by the engine.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LanguageTag"
+      }
+    },
+    "lines": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/OcrLine"
+      }
+    }
+  },
+  "required": [
+    "lines",
+    "languages"
+  ],
+  "$defs": {
+    "LanguageTag": {
+      "description": "BCP 47 tag, e.g. `ru`, `en-US`.",
+      "type": "string"
+    },
+    "OcrLine": {
+      "type": "object",
+      "properties": {
+        "bbox": {
+          "$ref": "#/$defs/PhysicalRect"
+        },
+        "text": {
+          "type": "string"
+        },
+        "words": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OcrWord"
+          }
+        }
+      },
+      "required": [
+        "text",
+        "bbox",
+        "words"
+      ]
+    },
+    "OcrWord": {
+      "type": "object",
+      "properties": {
+        "bbox": {
+          "description": "Relative to the recognised image.",
+          "$ref": "#/$defs/PhysicalRect"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "bbox"
+      ]
+    },
+    "PhysicalRect": {
+      "type": "object",
+      "properties": {
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "x": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "y": {
+          "type": "integer",
+          "format": "int32"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ]
+    }
+  }
+}

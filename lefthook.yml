@@ -1,0 +1,11 @@
+# Git hooks (installed by `npm install` via the root `prepare` script).
+# Bypassing them with --no-verify is for emergencies only.
+pre-commit:
+  commands:
+    ci-quick:
+      run: pwsh -NoProfile -File scripts/ci.ps1 -Quick -Staged
+
+pre-push:
+  commands:
+    ci-full:
+      run: pwsh -NoProfile -File scripts/ci.ps1

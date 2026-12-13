@@ -1,0 +1,175 @@
+<!doctype html>
+<!--
+  Visual Search handoff page (protocol v1).
+
+  Shared by every client: the desktop loopback server, embedded WebView2 /
+  WebKitGTK panels and, later, Android/iOS WebViews. The host replaces the
+  placeholder JSON string in #vs-payload with a HandoffPayload
+  (shared/contracts/ts/HandoffPayload.ts); the page then submits the image
+  to the engine as a top-level multipart form POST.
+
+  No external resources, no storage, no network other than the form target.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; form-action https:; base-uri 'none'"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Visual Search</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: #0f1115;
+        color: #e8eaf0;
+      }
+      .card {
+        display: grid;
+        gap: 16px;
+        justify-items: center;
+        padding: 32px 40px;
+        border-radius: 20px;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        backdrop-filter: blur(16px);
+        max-width: 420px;
+        text-align: center;
+      }
+      img {
+        max-width: 280px;
+        max-height: 200px;
+        border-radius: 12px;
+      }
+      .spinner {
+        width: 28px;
+        height: 28px;
+        border: 3px solid rgba(255, 255, 255, 0.2);
+        border-top-color: #8ab4ff;
+        border-radius: 50%;
+        animation: spin 0.8s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      button {
+        font: inherit;
+        padding: 10px 18px;
+        border-radius: 12px;
+        border: 0;
+        background: #8ab4ff;
+        color: #0f1115;
+        cursor: pointer;
+      }
+      .error {
+        color: #ff9c9c;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <img id="preview" alt="" hidden />
+      <div class="spinner" id="spinner"></div>
+      <p id="status">…</p>
+      <button id="retry" type="button" hidden></button>
+    </main>
+    <form id="form" method="post" enctype="multipart/form-data" accept-charset="utf-8" hidden></form>
+    <script id="vs-payload" type="application/json">"__VS_PAYLOAD__"</script>
+    <script>
+      "use strict";
+      (() => {
+        const ru = (navigator.language || "").toLowerCase().startsWith("ru");
+        const t = ru
+          ? {
+              sending: (e) => `Отправляем изображение в ${e}…`,
+              retry: "Отправить ещё раз",
+              stalled: "Похоже, отправка не сработала.",
+              notRendered: "Страница открыта без данных.",
+              unsupported: "Этот браузер не умеет прикреплять файл к форме.",
+            }
+          : {
+              sending: (e) => `Sending the image to ${e}…`,
+              retry: "Send again",
+              stalled: "The upload does not seem to have started.",
+              notRendered: "This page was opened without data.",
+              unsupported: "This browser cannot attach a file to the form.",
+            };
+        const $ = (id) => document.getElementById(id);
+        const fail = (msg) => {
+          $("spinner").hidden = true;
+          $("status").textContent = msg;
+          $("status").className = "error";
+        };
+
+        const payload = JSON.parse($("vs-payload").textContent);
+        if (typeof payload !== "object" || payload === null || payload.protocolVersion !== 1) {
+          fail(t.notRendered);
+          return;
+        }
+
+        const bytes = Uint8Array.from(atob(payload.imageBase64), (c) => c.charCodeAt(0));
+        const file = new File([bytes], payload.filename, { type: payload.mime });
+        $("preview").src = URL.createObjectURL(file);
+        $("preview").hidden = false;
+        $("status").textContent = t.sending(payload.engineName);
+
+        const form = $("form");
+        form.action = payload.action;
+        const hidden = (name, value) => {
+          const input = document.createElement("input");
+          input.type = "hidden";
+          input.name = name;
+          input.value = value;
+          form.appendChild(input);
+        };
+        for (const [name, value] of Object.entries(payload.fields || {})) hidden(name, value);
+
+        if (payload.encoding === "base64_field") {
+          hidden(payload.fileField, payload.imageBase64);
+        } else {
+          const input = document.createElement("input");
+          input.type = "file";
+          input.name = payload.fileField;
+          try {
+            const dt = new DataTransfer();
+            dt.items.add(file);
+            input.files = dt.files;
+          } catch {
+            fail(t.unsupported);
+            return;
+          }
+          form.appendChild(input);
+        }
+
+        const submit = () => form.submit();
+        $("retry").textContent = t.retry;
+        $("retry").addEventListener("click", submit);
+
+        // Coming back via the Back button must not silently re-upload.
+        window.addEventListener("pageshow", (e) => {
+          if (e.persisted) {
+            $("spinner").hidden = true;
+            $("retry").hidden = false;
+          }
+        });
+        setTimeout(() => {
+          $("status").textContent = t.stalled;
+          $("spinner").hidden = true;
+          $("retry").hidden = false;
+        }, 8000);
+        requestAnimationFrame(() => setTimeout(submit, 0));
+      })();
+    </script>
+  </body>
+</html>

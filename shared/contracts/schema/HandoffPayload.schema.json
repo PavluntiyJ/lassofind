@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HandoffPayload",
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string"
+    },
+    "encoding": {
+      "$ref": "#/$defs/FileEncoding"
+    },
+    "engineId": {
+      "$ref": "#/$defs/EngineId"
+    },
+    "engineName": {
+      "type": "string"
+    },
+    "fields": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "fileField": {
+      "type": "string"
+    },
+    "filename": {
+      "type": "string"
+    },
+    "imageBase64": {
+      "description": "Raw base64 (no `data:` prefix).",
+      "type": "string"
+    },
+    "mime": {
+      "type": "string"
+    },
+    "protocolVersion": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "protocolVersion",
+    "engineId",
+    "engineName",
+    "action",
+    "fileField",
+    "encoding",
+    "fields",
+    "filename",
+    "mime",
+    "imageBase64"
+  ],
+  "$defs": {
+    "EngineId": {
+      "description": "Stable engine identifier, e.g. `yandex`, `google_lens`.",
+      "type": "string"
+    },
+    "FileEncoding": {
+      "oneOf": [
+        {
+          "description": "A real file part (`<input type=file>` filled through `DataTransfer`).",
+          "type": "string",
+          "const": "multipart"
+        },
+        {
+          "description": "The base64 payload (no `data:` prefix) in a plain text field.",
+          "type": "string",
+          "const": "base64_field"
+        }
+      ]
+    }
+  }
+}

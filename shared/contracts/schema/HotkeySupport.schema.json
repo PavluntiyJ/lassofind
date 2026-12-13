@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HotkeySupport",
+  "oneOf": [
+    {
+      "description": "The app can grab a global shortcut itself (Windows, X11).",
+      "type": "string",
+      "const": "native"
+    },
+    {
+      "description": "Through `org.freedesktop.portal.GlobalShortcuts`; the user confirms.",
+      "type": "string",
+      "const": "portal"
+    },
+    {
+      "description": "Only through a system shortcut that runs `visual-search capture`.",
+      "type": "string",
+      "const": "external_only"
+    }
+  ]
+}

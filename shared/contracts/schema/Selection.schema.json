@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Selection",
+  "description": "A user selection, in physical pixels **relative to the captured frame**\nof one monitor (top-left of the monitor is 0,0).",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "rect"
+        },
+        "rect": {
+          "$ref": "#/$defs/PhysicalRect"
+        }
+      },
+      "required": [
+        "kind",
+        "rect"
+      ]
+    },
+    {
+      "description": "Free-form outline; implicitly closed.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "lasso"
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PhysicalPoint"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "points"
+      ]
+    }
+  ],
+  "$defs": {
+    "PhysicalPoint": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "y": {
+          "type": "integer",
+          "format": "int32"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ]
+    },
+    "PhysicalRect": {
+      "type": "object",
+      "properties": {
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "x": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "y": {
+          "type": "integer",
+          "format": "int32"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ]
+    }
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TranslateAction",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "open_url"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "url"
+      ]
+    },
+    {
+      "description": "Text too long for a URL: copy it, then open the translator.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "copy_then_open"
+        },
+        "text": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "url",
+        "text"
+      ]
+    }
+  ]
+}

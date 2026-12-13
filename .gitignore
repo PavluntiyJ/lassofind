@@ -1,0 +1,28 @@
+# Build output
+/target/
+/dist/*
+!/dist/.gitkeep
+**/node_modules/
+apps/desktop/build/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+spikes/**/target/
+
+# Local / editor
+.env
+.env.*
+!.env.example
+*.local.*
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# Captures must never be committed
+*.capture.png
+/captures/

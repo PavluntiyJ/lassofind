@@ -1,0 +1,244 @@
+//! Tesseract OCR via the command-line binary.
+//!
+//! The crop is piped as PNG through stdin and results come back as TSV on
+//! stdout, so nothing touches the disk.
+
+use std::collections::BTreeMap;
+use std::io::{Cursor, Write};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+use image::{ImageEncoder, RgbaImage};
+use vs_core::geometry::PhysicalRect;
+use vs_core::platform::{
+    LanguageTag, OcrEngine, OcrLine, OcrResult, OcrWord, PlatformError, PlatformResult,
+};
+
+/// Environment variable that overrides the binary location.
+pub const BINARY_ENV: &str = "VS_TESSERACT";
+
+#[derive(Debug, Clone)]
+pub struct TesseractCli {
+    binary: PathBuf,
+}
+
+/// BCP 47 primary subtag ↔ Tesseract traineddata name.
+const LANGUAGE_MAP: &[(&str, &str)] = &[
+    ("ru", "rus"),
+    ("en", "eng"),
+    ("uk", "ukr"),
+    ("be", "bel"),
+    ("de", "deu"),
+    ("fr", "fra"),
+    ("es", "spa"),
+    ("it", "ita"),
+    ("pl", "pol"),
+    ("pt", "por"),
+    ("tr", "tur"),
+    ("kk", "kaz"),
+    ("zh", "chi_sim"),
+    ("ja", "jpn"),
+    ("ko", "kor"),
+];
+
+fn to_tesseract(tag: &LanguageTag) -> String {
+    let primary = tag
+        .0
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    LANGUAGE_MAP
+        .iter()
+        .find(|(bcp, _)| *bcp == primary)
+        .map_or(primary, |(_, tess)| (*tess).to_owned())
+}
+
+fn from_tesseract(code: &str) -> LanguageTag {
+    LanguageTag(
+        LANGUAGE_MAP
+            .iter()
+            .find(|(_, tess)| *tess == code)
+            .map_or(code, |(bcp, _)| *bcp)
+            .to_owned(),
+    )
+}
+
+fn command(binary: &PathBuf) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(binary);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+impl TesseractCli {
+    /// Finds a working `tesseract` binary (`$VS_TESSERACT`, then `PATH`).
+    pub fn locate() -> Option<Self> {
+        let binary =
+            std::env::var_os(BINARY_ENV).map_or_else(|| PathBuf::from("tesseract"), PathBuf::from);
+        let ok = command(&binary)
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        ok.then_some(Self { binary })
+    }
+}
+
+impl OcrEngine for TesseractCli {
+    fn name(&self) -> &'static str {
+        "tesseract-cli"
+    }
+
+    fn available_languages(&self) -> PlatformResult<Vec<LanguageTag>> {
+        let out = command(&self.binary)
+            .arg("--list-langs")
+            .output()
+            .map_err(|e| PlatformError::Backend(format!("tesseract: {e}")))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        Ok(text
+            .lines()
+            .skip_while(|l| !l.starts_with("List of available languages"))
+            .skip(1)
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && *l != "osd")
+            .map(from_tesseract)
+            .collect())
+    }
+
+    fn recognize(&self, image: &RgbaImage, languages: &[LanguageTag]) -> PlatformResult<OcrResult> {
+        let available = self.available_languages()?;
+        let wanted: Vec<&LanguageTag> = languages
+            .iter()
+            .filter(|l| {
+                available
+                    .iter()
+                    .any(|a| a.0 == to_tesseract(l) || *a == **l)
+            })
+            .collect();
+        if wanted.is_empty() {
+            return Err(PlatformError::Missing(format!(
+                "Tesseract language data for {:?} (install e.g. tesseract-ocr-rus)",
+                languages.iter().map(|l| l.0.as_str()).collect::<Vec<_>>()
+            )));
+        }
+        let lang_arg = wanted
+            .iter()
+            .map(|l| to_tesseract(l))
+            .collect::<Vec<_>>()
+            .join("+");
+
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(Cursor::new(&mut png))
+            .write_image(
+                image.as_raw(),
+                image.width(),
+                image.height(),
+                image::ExtendedColorType::Rgba8,
+            )
+            .map_err(|e| PlatformError::Backend(format!("png encode: {e}")))?;
+
+        let mut child = command(&self.binary)
+            .args(["stdin", "stdout", "-l", &lang_arg, "--psm", "3", "tsv"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| PlatformError::Backend(format!("tesseract: {e}")))?;
+        // Write on a separate thread so a full stdout pipe cannot deadlock us.
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| PlatformError::Backend("tesseract stdin unavailable".into()))?;
+        let writer = std::thread::spawn(move || stdin.write_all(&png));
+        let output = child
+            .wait_with_output()
+            .map_err(|e| PlatformError::Backend(format!("tesseract: {e}")))?;
+        writer
+            .join()
+            .map_err(|_| PlatformError::Backend("tesseract writer panicked".into()))?
+            .map_err(|e| PlatformError::Backend(format!("tesseract stdin: {e}")))?;
+        if !output.status.success() {
+            return Err(PlatformError::Backend(format!(
+                "tesseract failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        let mut result = parse_tsv(&String::from_utf8_lossy(&output.stdout));
+        result.languages = wanted.into_iter().cloned().collect();
+        Ok(result)
+    }
+}
+
+/// Parses Tesseract TSV (level 5 rows are words) into lines.
+pub(crate) fn parse_tsv(tsv: &str) -> OcrResult {
+    let mut lines: BTreeMap<(u32, u32, u32, u32), OcrLine> = BTreeMap::new();
+    for row in tsv.lines().skip(1) {
+        let cols: Vec<&str> = row.split('\t').collect();
+        if cols.len() < 12 || cols[0] != "5" {
+            continue;
+        }
+        let text = cols[11].trim();
+        if text.is_empty() {
+            continue;
+        }
+        let num = |i: usize| cols[i].parse::<i64>().unwrap_or(0);
+        let key = (num(1) as u32, num(2) as u32, num(3) as u32, num(4) as u32);
+        let bbox = PhysicalRect::new(
+            num(6) as i32,
+            num(7) as i32,
+            num(8).max(0) as u32,
+            num(9).max(0) as u32,
+        );
+        let line = lines.entry(key).or_insert_with(|| OcrLine {
+            text: String::new(),
+            bbox,
+            words: Vec::new(),
+        });
+        if !line.text.is_empty() {
+            line.text.push(' ');
+        }
+        line.text.push_str(text);
+        line.bbox = line.bbox.union(&bbox);
+        line.words.push(OcrWord {
+            text: text.to_owned(),
+            bbox,
+        });
+    }
+    OcrResult {
+        lines: lines.into_values().collect(),
+        languages: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_languages() {
+        assert_eq!(to_tesseract(&LanguageTag("ru-RU".into())), "rus");
+        assert_eq!(to_tesseract(&LanguageTag("xx".into())), "xx");
+        assert_eq!(from_tesseract("eng"), LanguageTag("en".into()));
+    }
+
+    #[test]
+    fn parses_tsv_into_lines() {
+        let tsv = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n\
+            1\t1\t0\t0\t0\t0\t0\t0\t200\t100\t-1\t\n\
+            5\t1\t1\t1\t1\t1\t10\t10\t40\t12\t96.1\tПривет\n\
+            5\t1\t1\t1\t1\t2\t60\t11\t30\t12\t95.0\tмир\n\
+            5\t1\t1\t1\t2\t1\t10\t30\t50\t12\t91.0\tsecond\n\
+            5\t1\t1\t1\t2\t2\t70\t30\t5\t12\t10.0\t \n";
+        let r = parse_tsv(tsv);
+        assert_eq!(r.text(), "Привет мир\nsecond");
+        assert_eq!(r.lines[0].words.len(), 2);
+        assert_eq!(r.lines[0].bbox, PhysicalRect::new(10, 10, 80, 13));
+    }
+}

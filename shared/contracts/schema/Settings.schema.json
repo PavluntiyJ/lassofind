@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Settings",
+  "type": "object",
+  "properties": {
+    "disabledEngines": {
+      "type": "array",
+      "default": [
+        "saucenao",
+        "tineye"
+      ],
+      "items": {
+        "$ref": "#/$defs/EngineId"
+      }
+    },
+    "engineOrder": {
+      "description": "Engines in display order; ids missing from the registry are ignored.",
+      "type": "array",
+      "default": [
+        "yandex",
+        "google_lens",
+        "bing",
+        "saucenao",
+        "tineye"
+      ],
+      "items": {
+        "$ref": "#/$defs/EngineId"
+      }
+    },
+    "hotkey": {
+      "description": "Accelerator string, e.g. `Alt+S`.",
+      "type": "string",
+      "default": "Alt+S"
+    },
+    "launchAtLogin": {
+      "type": "boolean",
+      "default": false
+    },
+    "ocrLanguages": {
+      "type": "array",
+      "default": [
+        "ru",
+        "en"
+      ],
+      "items": {
+        "$ref": "#/$defs/LanguageTag"
+      }
+    },
+    "resultMode": {
+      "$ref": "#/$defs/ResultMode",
+      "default": "browser"
+    },
+    "schemaVersion": {
+      "type": "integer",
+      "format": "uint32",
+      "default": 1,
+      "minimum": 0
+    },
+    "translateProvider": {
+      "$ref": "#/$defs/TranslateProvider",
+      "default": "google"
+    },
+    "translateTarget": {
+      "description": "Target language for translation.",
+      "$ref": "#/$defs/LanguageTag",
+      "default": "ru"
+    },
+    "webviewProfile": {
+      "$ref": "#/$defs/WebviewProfile",
+      "default": "persistent"
+    }
+  },
+  "$defs": {
+    "EngineId": {
+      "description": "Stable engine identifier, e.g. `yandex`, `google_lens`.",
+      "type": "string"
+    },
+    "LanguageTag": {
+      "description": "BCP 47 tag, e.g. `ru`, `en-US`.",
+      "type": "string"
+    },
+    "ResultMode": {
+      "oneOf": [
+        {
+          "description": "Open results in the user's default browser (most robust).",
+          "type": "string",
+          "const": "browser"
+        },
+        {
+          "description": "Slide-in panel with one embedded webview per engine.",
+          "type": "string",
+          "const": "drawer"
+        }
+      ]
+    },
+    "TranslateProvider": {
+      "type": "string",
+      "enum": [
+        "google",
+        "yandex",
+        "deepl"
+      ]
+    },
+    "WebviewProfile": {
+      "oneOf": [
+        {
+          "description": "Keeps cookies/consent between runs: fewer captchas.",
+          "type": "string",
+          "const": "persistent"
+        },
+        {
+          "description": "Fresh profile per session, wiped on close.",
+          "type": "string",
+          "const": "ephemeral"
+        }
+      ]
+    }
+  }
+}

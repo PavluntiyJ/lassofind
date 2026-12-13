@@ -1,0 +1,26 @@
+{
+  "name": "visual-search",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Circle-to-Search style visual search for the desktop: freeze the screen, select, search with any engine.",
+  "workspaces": [
+    "apps/desktop"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "prepare": "lefthook install",
+    "ci": "pwsh -NoProfile -File scripts/ci.ps1",
+    "ci:quick": "pwsh -NoProfile -File scripts/ci.ps1 -Quick",
+    "package": "pwsh -NoProfile -File scripts/ci.ps1 -Package",
+    "codegen": "cargo xtask codegen",
+    "dev": "npm run tauri --workspace @visual-search/desktop -- dev",
+    "lint": "biome ci .",
+    "format": "biome format --write ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "lefthook": "2.3.2"
+  }
+}

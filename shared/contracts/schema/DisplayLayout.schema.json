@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DisplayLayout",
+  "type": "object",
+  "properties": {
+    "monitors": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MonitorInfo"
+      }
+    }
+  },
+  "required": [
+    "monitors"
+  ],
+  "$defs": {
+    "MonitorId": {
+      "description": "Stable monitor key. Built from the OS device/connector name, never from\nan enumeration index, so hot-plugging does not reshuffle windows.",
+      "type": "string"
+    },
+    "MonitorInfo": {
+      "type": "object",
+      "properties": {
+        "bounds": {
+          "description": "Physical-pixel bounds on the virtual desktop.",
+          "$ref": "#/$defs/PhysicalRect"
+        },
+        "id": {
+          "$ref": "#/$defs/MonitorId"
+        },
+        "isPrimary": {
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Human-readable name for settings/diagnostics.",
+          "type": "string"
+        },
+        "scaleFactor": {
+          "description": "DPI scale (1.0 = 96 DPI on Windows).",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "bounds",
+        "scaleFactor",
+        "isPrimary"
+      ]
+    },
+    "PhysicalRect": {
+      "type": "object",
+      "properties": {
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "x": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "y": {
+          "type": "integer",
+          "format": "int32"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ]
+    }
+  }
+}

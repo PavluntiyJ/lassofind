@@ -1,0 +1,371 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EngineRegistry",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "description": "Editor hint pointing at the JSON Schema; ignored at runtime.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "engines": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/EngineSpec"
+      }
+    },
+    "schemaVersion": {
+      "description": "Bumped on incompatible format changes. See [`EngineRegistry::SCHEMA_VERSION`].",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "engines"
+  ],
+  "$defs": {
+    "BlockKind": {
+      "type": "string",
+      "enum": [
+        "captcha",
+        "consent",
+        "blocked"
+      ]
+    },
+    "BlockMarker": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/BlockKind"
+        },
+        "urlContains": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "urlContains",
+        "kind"
+      ]
+    },
+    "EngineId": {
+      "description": "Stable engine identifier, e.g. `yandex`, `google_lens`.",
+      "type": "string"
+    },
+    "EngineSpec": {
+      "type": "object",
+      "properties": {
+        "blockMarkers": {
+          "description": "URL fragments that mean the engine blocked us (captcha, consent wall).",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/BlockMarker"
+          }
+        },
+        "enabledByDefault": {
+          "type": "boolean",
+          "default": false
+        },
+        "homepage": {
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/EngineId"
+        },
+        "image": {
+          "$ref": "#/$defs/ImagePolicy"
+        },
+        "name": {
+          "description": "Display name, shown as is in every locale.",
+          "type": "string"
+        },
+        "notes": {
+          "description": "Free-form maintainer notes: sources, verification status.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "strategies": {
+          "description": "Tried in order until one succeeds.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Strategy"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "homepage",
+        "image",
+        "strategies"
+      ]
+    },
+    "FileEncoding": {
+      "oneOf": [
+        {
+          "description": "A real file part (`<input type=file>` filled through `DataTransfer`).",
+          "type": "string",
+          "const": "multipart"
+        },
+        {
+          "description": "The base64 payload (no `data:` prefix) in a plain text field.",
+          "type": "string",
+          "const": "base64_field"
+        }
+      ]
+    },
+    "FormPost": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "Form `action` URL template.",
+          "type": "string"
+        },
+        "encoding": {
+          "$ref": "#/$defs/FileEncoding"
+        },
+        "fields": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "fileField": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "fileField",
+        "encoding"
+      ]
+    },
+    "ImageFormat": {
+      "type": "string",
+      "enum": [
+        "jpeg",
+        "png"
+      ]
+    },
+    "ImagePolicy": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "$ref": "#/$defs/ImageFormat"
+        },
+        "jpegQuality": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 90,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "maxBytes": {
+          "description": "Upper bound on the encoded size.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "maxDimension": {
+          "description": "Longest side in pixels; larger crops are downscaled.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "maxDimension",
+        "maxBytes"
+      ]
+    },
+    "InjectFileInput": {
+      "type": "object",
+      "properties": {
+        "clickBefore": {
+          "description": "Selectors clicked in order before looking for the input.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "inputSelector": {
+          "type": "string"
+        },
+        "pageUrl": {
+          "type": "string"
+        },
+        "waitTimeoutMs": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 10000,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "pageUrl",
+        "inputSelector"
+      ]
+    },
+    "NativePost": {
+      "type": "object",
+      "properties": {
+        "endpoint": {
+          "description": "URL template; see [`TemplateVar`] for placeholders.",
+          "type": "string"
+        },
+        "fields": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "fileField": {
+          "type": "string"
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "response": {
+          "$ref": "#/$defs/NativeResponse"
+        }
+      },
+      "required": [
+        "endpoint",
+        "fileField",
+        "response"
+      ]
+    },
+    "NativeResponse": {
+      "oneOf": [
+        {
+          "description": "Result page is the `Location` header of a 3xx response.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "redirect_location"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Values are pulled from a JSON body by JSON Pointer (RFC 6901) and\nsubstituted into `result_url`.",
+          "type": "object",
+          "properties": {
+            "extract": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "json"
+            },
+            "resultUrl": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "extract",
+            "resultUrl"
+          ]
+        }
+      ]
+    },
+    "Strategy": {
+      "description": "How an image is delivered to an engine.",
+      "oneOf": [
+        {
+          "description": "The app POSTs the image itself and opens the result URL.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "native_post"
+            }
+          },
+          "$ref": "#/$defs/NativePost",
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "The handoff page auto-submits a multipart form from the browser.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "form_post"
+            }
+          },
+          "$ref": "#/$defs/FormPost",
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "An embedded webview opens the engine page and a script puts the file\ninto the engine's own `<input type=file>`.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "inject_file_input"
+            }
+          },
+          "$ref": "#/$defs/InjectFileInput",
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Search by public image URL; requires the optional relay.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "url"
+            }
+          },
+          "$ref": "#/$defs/UrlSearch",
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    },
+    "UrlSearch": {
+      "type": "object",
+      "properties": {
+        "template": {
+          "description": "Must contain `{image_url}`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "template"
+      ]
+    }
+  }
+}

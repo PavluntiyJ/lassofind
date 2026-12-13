@@ -1,0 +1,124 @@
+{
+  "$schema": "../contracts/schema/EngineRegistry.schema.json",
+  "schemaVersion": 1,
+  "engines": [
+    {
+      "id": "yandex",
+      "name": "Яндекс",
+      "homepage": "https://yandex.ru/images/",
+      "enabledByDefault": true,
+      "image": { "format": "jpeg", "maxDimension": 2048, "maxBytes": 8388608, "jpegQuality": 90 },
+      "strategies": [
+        {
+          "type": "native_post",
+          "endpoint": "https://yandex.ru/images/touch/search?rpt=imageview&format=json&request=%7B%22blocks%22%3A%5B%7B%22block%22%3A%22cbir-uploader__get-cbir-id%22%7D%5D%7D",
+          "fileField": "upfile",
+          "headers": { "Accept": "application/json", "X-Requested-With": "XMLHttpRequest" },
+          "response": {
+            "kind": "json",
+            "extract": {
+              "cbir_id": "/blocks/0/params/cbirId",
+              "original_url": "/blocks/0/params/originalImageUrl"
+            },
+            "resultUrl": "https://yandex.ru/images/search?cbir_id={cbir_id}&rpt=imageview&url={original_url}"
+          }
+        },
+        {
+          "type": "form_post",
+          "action": "https://yandex.ru/images/search?rpt=imageview",
+          "fileField": "upfile",
+          "encoding": "multipart",
+          "fields": { "prg": "1" }
+        },
+        {
+          "type": "inject_file_input",
+          "pageUrl": "https://yandex.ru/images/",
+          "inputSelector": "input[type=file]"
+        }
+      ],
+      "blockMarkers": [{ "urlContains": "/showcaptcha", "kind": "captcha" }],
+      "notes": "Behaviour from PicImageSearch (MIT) and search-by-image (GPL, behaviour only). Verified by spike S2: see docs/spikes/s2-handoff.md."
+    },
+    {
+      "id": "google_lens",
+      "name": "Google Lens",
+      "homepage": "https://lens.google.com/",
+      "enabledByDefault": true,
+      "image": { "format": "jpeg", "maxDimension": 2048, "maxBytes": 20971520, "jpegQuality": 90 },
+      "strategies": [
+        {
+          "type": "form_post",
+          "action": "https://lens.google.com/upload?ep=cntpubb&hl={lang}&st={timestamp_ms}&re=df",
+          "fileField": "encoded_image",
+          "encoding": "multipart"
+        },
+        {
+          "type": "inject_file_input",
+          "pageUrl": "https://lens.google.com/",
+          "inputSelector": "input[type=file][name=encoded_image]"
+        }
+      ],
+      "blockMarkers": [
+        { "urlContains": "/sorry/", "kind": "captcha" },
+        { "urlContains": "consent.google.", "kind": "consent" }
+      ],
+      "notes": "Form pattern from Chromium NTP lens_form (BSD). uploadbyurl is deprecated by Google (Mozilla bug 2056669)."
+    },
+    {
+      "id": "bing",
+      "name": "Bing",
+      "homepage": "https://www.bing.com/visualsearch",
+      "enabledByDefault": true,
+      "image": { "format": "jpeg", "maxDimension": 2048, "maxBytes": 8388608, "jpegQuality": 90 },
+      "strategies": [
+        {
+          "type": "form_post",
+          "action": "https://www.bing.com/images/search?view=detailv2&iss=sbiupload&FORM=SBIHMP",
+          "fileField": "imageBin",
+          "encoding": "base64_field",
+          "fields": { "cbir": "sbi" }
+        },
+        {
+          "type": "inject_file_input",
+          "pageUrl": "https://www.bing.com/images/",
+          "clickBefore": ["#sb_sbi"],
+          "inputSelector": "#sb_fileinput"
+        }
+      ],
+      "blockMarkers": [],
+      "notes": "Bing Search APIs were retired on 2025-08-11; web UI only."
+    },
+    {
+      "id": "saucenao",
+      "name": "SauceNAO",
+      "homepage": "https://saucenao.com/",
+      "enabledByDefault": false,
+      "image": { "format": "jpeg", "maxDimension": 2048, "maxBytes": 15728640, "jpegQuality": 92 },
+      "strategies": [
+        {
+          "type": "form_post",
+          "action": "https://saucenao.com/search.php",
+          "fileField": "file",
+          "encoding": "multipart"
+        },
+        { "type": "url", "template": "https://saucenao.com/search.php?url={image_url}" }
+      ],
+      "blockMarkers": []
+    },
+    {
+      "id": "tineye",
+      "name": "TinEye",
+      "homepage": "https://tineye.com/",
+      "enabledByDefault": false,
+      "image": { "format": "jpeg", "maxDimension": 2048, "maxBytes": 20971520, "jpegQuality": 90 },
+      "strategies": [
+        {
+          "type": "inject_file_input",
+          "pageUrl": "https://tineye.com/",
+          "inputSelector": "#upload-box"
+        }
+      ],
+      "blockMarkers": [{ "urlContains": "/cdn-cgi/challenge", "kind": "captcha" }]
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CaptureCapabilities",
+  "type": "object",
+  "properties": {
+    "backend": {
+      "description": "Backend name for diagnostics (`xcap-dxgi`, `xdg-portal`, ...).",
+      "type": "string"
+    },
+    "perMonitor": {
+      "description": "Can capture monitors individually (otherwise one image is split).",
+      "type": "boolean"
+    },
+    "silent": {
+      "description": "Captures without any user-visible prompt.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "backend",
+    "silent",
+    "perMonitor"
+  ]
+}

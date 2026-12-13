@@ -1,0 +1,95 @@
+//! User settings shared by every client. Unknown or missing fields fall
+//! back to defaults so old and new versions can read each other's files.
+
+use serde::{Deserialize, Serialize};
+
+use crate::engines::EngineId;
+use crate::platform::LanguageTag;
+use crate::translate::TranslateProvider;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ResultMode {
+    /// Open results in the user's default browser (most robust).
+    #[default]
+    Browser,
+    /// Slide-in panel with one embedded webview per engine.
+    Drawer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum WebviewProfile {
+    /// Keeps cookies/consent between runs: fewer captchas.
+    #[default]
+    Persistent,
+    /// Fresh profile per session, wiped on close.
+    Ephemeral,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    pub schema_version: u32,
+    /// Accelerator string, e.g. `Alt+S`.
+    pub hotkey: String,
+    pub result_mode: ResultMode,
+    /// Engines in display order; ids missing from the registry are ignored.
+    pub engine_order: Vec<EngineId>,
+    pub disabled_engines: Vec<EngineId>,
+    pub translate_provider: TranslateProvider,
+    /// Target language for translation.
+    pub translate_target: LanguageTag,
+    pub ocr_languages: Vec<LanguageTag>,
+    pub webview_profile: WebviewProfile,
+    pub launch_at_login: bool,
+}
+
+impl Settings {
+    pub const SCHEMA_VERSION: u32 = 1;
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let ids = |list: &[&str]| list.iter().map(|s| EngineId((*s).to_owned())).collect();
+        Self {
+            schema_version: Self::SCHEMA_VERSION,
+            hotkey: "Alt+S".to_owned(),
+            result_mode: ResultMode::default(),
+            engine_order: ids(&["yandex", "google_lens", "bing", "saucenao", "tineye"]),
+            disabled_engines: ids(&["saucenao", "tineye"]),
+            translate_provider: TranslateProvider::default(),
+            translate_target: LanguageTag("ru".to_owned()),
+            ocr_languages: vec![LanguageTag("ru".to_owned()), LanguageTag("en".to_owned())],
+            webview_profile: WebviewProfile::default(),
+            launch_at_login: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::Accelerator;
+
+    #[test]
+    fn defaults_are_consistent() {
+        let s = Settings::default();
+        assert!(s.hotkey.parse::<Accelerator>().is_ok());
+        let reg = crate::engines::EngineRegistry::bundled().unwrap();
+        for id in s.engine_order.iter().chain(&s.disabled_engines) {
+            assert!(reg.get(id.as_str()).is_some(), "unknown engine {id}");
+        }
+    }
+
+    #[test]
+    fn partial_json_fills_defaults() {
+        let s: Settings =
+            serde_json::from_str(r#"{"hotkey":"Ctrl+Alt+F","futureField":1}"#).unwrap();
+        assert_eq!(s.hotkey, "Ctrl+Alt+F");
+        assert_eq!(s.result_mode, ResultMode::Browser);
+    }
+}

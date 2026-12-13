@@ -1,0 +1,10 @@
+Visual Search
+Copyright 2026 The Visual Search contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party components and their licenses are checked by `cargo deny` and the
+npm license check in scripts/ci.ps1. Attributions for code reused from other
+projects are listed below.
+
+(none yet)
