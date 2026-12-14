@@ -5,6 +5,7 @@ import {
   boundingCssRect,
   buildSelection,
   computeBarPosition,
+  computeHandlePosition,
   computeSizePillPosition,
   isUsableSelection,
   matchOverlayShortcut,
@@ -142,5 +143,87 @@ describe("overlay selection math", () => {
     expect(
       matchOverlayShortcut({ ...base, ctrlKey: true, code: "KeyA" }, SAMPLE_ACTIONS, false),
     ).toEqual({ kind: "select-all" });
+  });
+
+  it("matches synthetic shortcuts with empty e.code in EN and RU layouts", () => {
+    const base = { code: "", ctrlKey: false, altKey: false, metaKey: false, shiftKey: false };
+    expect(matchOverlayShortcut({ ...base, key: "Escape" }, SAMPLE_ACTIONS, false)).toEqual({
+      kind: "cancel",
+    });
+    expect(matchOverlayShortcut({ ...base, key: "Enter" }, SAMPLE_ACTIONS, true)).toEqual({
+      kind: "action",
+      action: { kind: "search", engineId: "yandex" },
+    });
+    expect(matchOverlayShortcut({ ...base, key: "ArrowRight" }, SAMPLE_ACTIONS, true)).toEqual({
+      kind: "nudge",
+      dx: 1,
+      dy: 0,
+    });
+    expect(
+      matchOverlayShortcut({ ...base, shiftKey: true, key: "ArrowUp" }, SAMPLE_ACTIONS, true),
+    ).toEqual({
+      kind: "nudge",
+      dx: 0,
+      dy: -10,
+    });
+    expect(matchOverlayShortcut({ ...base, key: "с" }, SAMPLE_ACTIONS, true)).toEqual({
+      kind: "action",
+      action: { kind: "copy_image" },
+    });
+    expect(
+      matchOverlayShortcut({ ...base, ctrlKey: true, key: "c" }, SAMPLE_ACTIONS, true),
+    ).toEqual({
+      kind: "action",
+      action: { kind: "copy_image" },
+    });
+    expect(matchOverlayShortcut({ ...base, key: "е" }, SAMPLE_ACTIONS, true)).toEqual({
+      kind: "action",
+      action: { kind: "ocr" },
+    });
+    expect(matchOverlayShortcut({ ...base, key: "к" }, SAMPLE_ACTIONS, true)).toEqual({
+      kind: "action",
+      action: { kind: "translate" },
+    });
+    expect(matchOverlayShortcut({ ...base, key: "д" }, SAMPLE_ACTIONS, false)).toEqual({
+      kind: "toggle-mode",
+    });
+    expect(
+      matchOverlayShortcut({ ...base, ctrlKey: true, key: "ф" }, SAMPLE_ACTIONS, false),
+    ).toEqual({
+      kind: "select-all",
+    });
+    expect(matchOverlayShortcut({ ...base, key: "2" }, SAMPLE_ACTIONS, true)).toEqual({
+      kind: "action",
+      action: { kind: "search", engineId: "bing" },
+    });
+  });
+
+  it("clamps resize handles inside viewport boundaries so circles never clip", () => {
+    const vp = { width: 1920, height: 1080 };
+    // Interior rect retains exact coordinates.
+    expect(computeHandlePosition("nw", { x: 100, y: 100, width: 200, height: 120 }, vp)).toEqual({
+      x: 100,
+      y: 100,
+    });
+    expect(computeHandlePosition("se", { x: 100, y: 100, width: 200, height: 120 }, vp)).toEqual({
+      x: 300,
+      y: 220,
+    });
+
+    // Top-right edge rect clamps inside [6, viewport - 6].
+    const topRight = { x: 1700, y: 0, width: 220, height: 100 };
+    expect(computeHandlePosition("ne", topRight, vp)).toEqual({ x: 1914, y: 6 });
+    expect(computeHandlePosition("n", topRight, vp)).toEqual({ x: 1810, y: 6 });
+    expect(computeHandlePosition("e", topRight, vp)).toEqual({ x: 1914, y: 50 });
+
+    // Bottom-right edge rect clamps bottom handles.
+    const bottomRight = { x: 1700, y: 980, width: 220, height: 100 };
+    expect(computeHandlePosition("se", bottomRight, vp)).toEqual({ x: 1914, y: 1074 });
+    expect(computeHandlePosition("s", bottomRight, vp)).toEqual({ x: 1810, y: 1074 });
+
+    // Full-screen selection (Ctrl+A) keeps all 8 handles completely inside viewport.
+    const full = { x: 0, y: 0, width: 1920, height: 1080 };
+    expect(computeHandlePosition("nw", full, vp)).toEqual({ x: 6, y: 6 });
+    expect(computeHandlePosition("se", full, vp)).toEqual({ x: 1914, y: 1074 });
   });
 });

@@ -10,13 +10,14 @@ import type {
   WebviewProfile,
 } from "$contracts";
 import { type AppStatus, api } from "./lib/api";
-import { formatHotkeyEvent, formatLiveModifiers } from "./lib/hotkey";
+import { formatHotkeyEvent, formatLiveModifiers, isEscapeKey } from "./lib/hotkey";
 import {
   analyzeOcrLanguages,
   parseLanguageList,
   primarySubtag,
   WINDOWS_RU_OCR_CMD,
 } from "./lib/ocr-diagnostics";
+import { cloneSettings, createPersistQueue } from "./lib/settings-queue";
 import { applyTheme } from "./lib/theme";
 
 const DEFAULT_SETTINGS: Settings = {
@@ -24,7 +25,7 @@ const DEFAULT_SETTINGS: Settings = {
   hotkey: "Alt+S",
   resultMode: "browser",
   theme: "system",
-  drawerWidth: 500,
+  drawerWidth: 560,
   engineOrder: ["yandex", "google_lens", "bing", "saucenao", "tineye"],
   disabledEngines: ["saucenao", "tineye"],
   translateProvider: "yandex",
@@ -72,7 +73,7 @@ let copiedWayland = $state(false);
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let cmdTimer: ReturnType<typeof setTimeout> | null = null;
 let waylandTimer: ReturnType<typeof setTimeout> | null = null;
-let persistQueue: Promise<void> = Promise.resolve();
+const persistQueue = createPersistQueue();
 
 function syncTheme(s: Settings | null, st: AppStatus | null) {
   applyTheme(s?.theme ?? "system", {
@@ -146,28 +147,30 @@ function showSaveToast(message: string) {
 }
 
 function persist(mutate: (next: Settings) => void) {
-  persistQueue = persistQueue.then(async () => {
-    if (!settings) return;
-    const candidate = structuredClone(settings);
-    mutate(candidate);
-    saving = true;
-    error = null;
-    try {
-      const saved = await api.setSettings(candidate);
-      hydrateFromSettings(saved);
-      status = await api.status();
-      syncTheme(saved, status);
-      showSaveToast("Сохранено");
-    } catch (e) {
+  return persistQueue.enqueue(
+    async () => {
+      if (!settings) return;
+      const candidate = cloneSettings($state.snapshot(settings));
+      mutate(candidate);
+      saving = true;
+      error = null;
+      try {
+        const saved = await api.setSettings(candidate);
+        hydrateFromSettings(saved);
+        status = await api.status().catch(() => status);
+        syncTheme(saved, status);
+        showSaveToast("Сохранено");
+      } finally {
+        saving = false;
+      }
+    },
+    (e) => {
       error = String(e);
       if (settings && !capturingHotkey) {
         hotkeyDraft = settings.hotkey;
       }
-    } finally {
-      saving = false;
-    }
-  });
-  return persistQueue;
+    },
+  );
 }
 
 const orderedEngines = $derived.by(() => {
@@ -260,7 +263,7 @@ async function startHotkeyCapture() {
     return;
   }
   hotkeyHint = null;
-  hotkeyPreview = "Нажмите сочетание…";
+  hotkeyPreview = "Нажмите клавиши…";
   capturingHotkey = true;
   await api.hotkeyPause();
   await tick();
@@ -283,7 +286,7 @@ function onHotkeyKeydown(e: KeyboardEvent) {
   e.preventDefault();
   e.stopPropagation();
 
-  if (e.code === "Escape") {
+  if (isEscapeKey(e)) {
     void cancelHotkeyCapture();
     return;
   }
@@ -383,7 +386,7 @@ async function copyWaylandCmd() {
 
 function resetDefaults() {
   void persist((s) => {
-    Object.assign(s, structuredClone(DEFAULT_SETTINGS));
+    Object.assign(s, cloneSettings(DEFAULT_SETTINGS));
   });
 }
 
@@ -468,7 +471,7 @@ function isRequestedTag(tag: string): boolean {
               <label class="type-body-strong" for="hotkey-input">Горячая клавиша</label>
               <span class="type-caption">
                 {#if capturingHotkey}
-                  {hotkeyPreview ?? "Нажмите сочетание…"} (Esc — отмена)
+                  {hotkeyPreview ?? "Нажмите клавиши…"} (Esc — отмена)
                 {:else}
                   Вызов оверлея выделения из любого приложения
                 {/if}
@@ -483,7 +486,7 @@ function isRequestedTag(tag: string): boolean {
               bind:this={hotkeyInputEl}
               id="hotkey-input"
               class="fluent-input hotkey-input"
-              value={capturingHotkey ? (hotkeyPreview ?? "Нажмите…") : hotkeyDraft}
+              value={capturingHotkey ? (hotkeyPreview ?? "Нажмите клавиши…") : hotkeyDraft}
               readonly={capturingHotkey}
               oninput={(e) => {
                 if (!capturingHotkey) hotkeyDraft = (e.currentTarget as HTMLInputElement).value;
@@ -956,8 +959,8 @@ function isRequestedTag(tag: string): boolean {
     gap: 16px;
     padding: 14px 24px;
     border-bottom: 1px solid var(--divider);
-    background: var(--bg-mica-tint);
-    backdrop-filter: blur(20px);
+    background: var(--bg-topbar-tint);
+    backdrop-filter: blur(24px) saturate(1.1);
   }
 
   :root[data-material="solid"] .topbar {
@@ -1036,8 +1039,11 @@ function isRequestedTag(tag: string): boolean {
   }
 
   .hotkey-input {
-    width: 148px;
+    width: 176px;
     font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .langs-input {

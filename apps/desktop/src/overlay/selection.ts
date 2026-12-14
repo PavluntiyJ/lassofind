@@ -1,4 +1,5 @@
 import type { ActionButton, ActionKind, PhysicalPoint, PhysicalRect, Selection } from "$contracts";
+import { resolveKeyCode } from "../lib/hotkey";
 
 export interface CssRect {
   x: number;
@@ -27,6 +28,7 @@ export type HandleKind = "move" | ResizeHandle;
 
 export interface ShortcutKeyLike {
   code: string;
+  key?: string;
   ctrlKey: boolean;
   altKey: boolean;
   metaKey: boolean;
@@ -326,12 +328,43 @@ export function computeSizePillPosition(
   return { left, top: insideTop };
 }
 
+export const HANDLE_VISUAL_INSET = 6;
+
+export function computeHandlePosition(
+  handle: ResizeHandle,
+  rect: CssRect,
+  viewport: ViewportSize,
+  inset = HANDLE_VISUAL_INSET,
+): CssPoint {
+  const cx = rect.x + rect.width / 2;
+  const cy = rect.y + rect.height / 2;
+  const raw: Record<ResizeHandle, [number, number]> = {
+    nw: [rect.x, rect.y],
+    n: [cx, rect.y],
+    ne: [rect.x + rect.width, rect.y],
+    e: [rect.x + rect.width, cy],
+    se: [rect.x + rect.width, rect.y + rect.height],
+    s: [cx, rect.y + rect.height],
+    sw: [rect.x, rect.y + rect.height],
+    w: [rect.x, cy],
+  };
+  const [rawX, rawY] = raw[handle];
+  const x =
+    viewport.width >= inset * 2 ? clamp(rawX, inset, viewport.width - inset) : viewport.width / 2;
+  const y =
+    viewport.height >= inset * 2
+      ? clamp(rawY, inset, viewport.height - inset)
+      : viewport.height / 2;
+  return { x, y };
+}
+
 export function matchOverlayShortcut(
   e: ShortcutKeyLike,
   actions: ActionButton[],
   hasSelection: boolean,
 ): OverlayShortcutMatch | null {
-  if (e.code === "Escape") {
+  const code = resolveKeyCode(e);
+  if (code === "Escape") {
     return { kind: "cancel" };
   }
 
@@ -341,16 +374,16 @@ export function matchOverlayShortcut(
   }
 
   if (e.ctrlKey) {
-    if (e.code === "KeyA") {
+    if (code === "KeyA") {
       return { kind: "select-all" };
     }
-    if (e.code === "KeyC" && hasSelection) {
+    if (code === "KeyC" && hasSelection) {
       return { kind: "action", action: { kind: "copy_image" } };
     }
     return null;
   }
 
-  if (e.code === "KeyL" && !e.shiftKey) {
+  if (code === "KeyL" && !e.shiftKey) {
     return { kind: "toggle-mode" };
   }
 
@@ -359,7 +392,7 @@ export function matchOverlayShortcut(
   }
 
   const step = e.shiftKey ? 10 : 1;
-  switch (e.code) {
+  switch (code) {
     case "ArrowLeft":
       return { kind: "nudge", dx: -step, dy: 0 };
     case "ArrowRight":
@@ -382,15 +415,15 @@ export function matchOverlayShortcut(
   }
 
   let shortcut: string | null = null;
-  if (/^Digit[1-9]$/.test(e.code)) {
-    shortcut = e.code.slice(5);
-  } else if (/^Numpad[1-9]$/.test(e.code)) {
-    shortcut = e.code.slice(6);
-  } else if (e.code === "KeyC") {
+  if (/^Digit[1-9]$/.test(code)) {
+    shortcut = code.slice(5);
+  } else if (/^Numpad[1-9]$/.test(code)) {
+    shortcut = code.slice(6);
+  } else if (code === "KeyC") {
     shortcut = "C";
-  } else if (e.code === "KeyT") {
+  } else if (code === "KeyT") {
     shortcut = "T";
-  } else if (e.code === "KeyR") {
+  } else if (code === "KeyR") {
     shortcut = "R";
   }
   if (!shortcut) {

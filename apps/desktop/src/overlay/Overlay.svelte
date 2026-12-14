@@ -1,8 +1,10 @@
 <script lang="ts">
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { onMount } from "svelte";
-import type { ActionButton, ActionKind, OverlayArm } from "$contracts";
-import { api } from "../lib/api";
+import type { ActionButton, ActionKind, OverlayArm, Settings } from "$contracts";
+import { type AppStatus, api } from "../lib/api";
+import { resolveKeyCode } from "../lib/hotkey";
 import { applyTheme } from "../lib/theme";
 import {
   appendLassoPoint,
@@ -12,6 +14,7 @@ import {
   type CssRect,
   clampPoint,
   computeBarPosition,
+  computeHandlePosition,
   computeSizePillPosition,
   isUsableSelection,
   matchOverlayShortcut,
@@ -327,7 +330,7 @@ function onContextMenu(e: MouseEvent) {
 
 function onKeyDown(e: KeyboardEvent) {
   if (!arm) return;
-  if (e.ctrlKey && e.code === "KeyR") {
+  if (e.ctrlKey && resolveKeyCode(e) === "KeyR") {
     e.preventDefault();
     return;
   }
@@ -381,25 +384,14 @@ function isSecondarySeparator(btn: ActionButton, index: number, list: ActionButt
 }
 
 function handleStyle(id: ResizeHandle, rect: CssRect): string {
-  const cx = rect.x + rect.width / 2;
-  const cy = rect.y + rect.height / 2;
-  const map: Record<ResizeHandle, [number, number]> = {
-    nw: [rect.x, rect.y],
-    n: [cx, rect.y],
-    ne: [rect.x + rect.width, rect.y],
-    e: [rect.x + rect.width, cy],
-    se: [rect.x + rect.width, rect.y + rect.height],
-    s: [cx, rect.y + rect.height],
-    sw: [rect.x, rect.y + rect.height],
-    w: [rect.x, cy],
-  };
-  const [x, y] = map[id];
+  const { x, y } = computeHandlePosition(id, rect, { width: viewportW, height: viewportH });
   return `left:${x}px;top:${y}px;`;
 }
 
 onMount(() => {
   applyTheme("dark");
   let disposed = false;
+  let cachedStatus: AppStatus | null = null;
   const unlisteners: (() => void)[] = [];
 
   const onResize = () => {
@@ -411,9 +403,9 @@ onMount(() => {
 
   void (async () => {
     try {
-      const s = await api.settings();
+      const [s, st] = await Promise.all([api.settings(), api.status().catch(() => null)]);
       if (!disposed) {
-        const st = await api.status().catch(() => null);
+        cachedStatus = st;
         applyTheme(s.theme, {
           accentHex: st?.accentHex ?? null,
           accentLightHex: st?.accentLightHex ?? null,
@@ -423,6 +415,14 @@ onMount(() => {
       // Fallback dark theme already applied.
     }
 
+    const uSettings = await listen<Settings>("settings:changed", (ev) => {
+      if (!disposed) {
+        applyTheme(ev.payload.theme, {
+          accentHex: cachedStatus?.accentHex ?? null,
+          accentLightHex: cachedStatus?.accentLightHex ?? null,
+        });
+      }
+    });
     const uArm = await win.listen<OverlayArm>("overlay:arm", (ev) => {
       if (!disposed) applyArmPayload(ev.payload);
     });
@@ -434,12 +434,13 @@ onMount(() => {
     });
 
     if (disposed) {
+      uSettings();
       uArm();
       uDisarm();
       uClear();
       return;
     }
-    unlisteners.push(uArm, uDisarm, uClear);
+    unlisteners.push(uSettings, uArm, uDisarm, uClear);
 
     const pending = await api.overlayMounted(win.label);
     if (!disposed && pending) {

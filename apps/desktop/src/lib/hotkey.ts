@@ -35,6 +35,126 @@ const NAMED_CODES: Record<string, string> = {
   Pause: "Pause",
 };
 
+const RU_TO_LATIN: Record<string, string> = {
+  й: "Q",
+  ц: "W",
+  у: "E",
+  к: "R",
+  е: "T",
+  н: "Y",
+  г: "U",
+  ш: "I",
+  щ: "O",
+  з: "P",
+  ф: "A",
+  ы: "S",
+  в: "D",
+  а: "F",
+  п: "G",
+  р: "H",
+  о: "J",
+  л: "K",
+  д: "L",
+  я: "Z",
+  ч: "X",
+  с: "C",
+  м: "V",
+  и: "B",
+  т: "N",
+  ь: "M",
+};
+
+const KEY_TO_CODE: Record<string, string> = {
+  Control: "ControlLeft",
+  Alt: "AltLeft",
+  AltGraph: "AltLeft",
+  Shift: "ShiftLeft",
+  Meta: "MetaLeft",
+  OS: "MetaLeft",
+  Escape: "Escape",
+  Esc: "Escape",
+  Enter: "Enter",
+  ArrowLeft: "ArrowLeft",
+  Left: "ArrowLeft",
+  ArrowRight: "ArrowRight",
+  Right: "ArrowRight",
+  ArrowUp: "ArrowUp",
+  Up: "ArrowUp",
+  ArrowDown: "ArrowDown",
+  Down: "ArrowDown",
+  " ": "Space",
+  Spacebar: "Space",
+  Space: "Space",
+  PrintScreen: "PrintScreen",
+  Insert: "Insert",
+  Delete: "Delete",
+  Del: "Delete",
+  Home: "Home",
+  End: "End",
+  PageUp: "PageUp",
+  PageDown: "PageDown",
+  Pause: "Pause",
+};
+
+function isKnownCode(code: string): boolean {
+  if (MODIFIER_CODES.has(code) || code in NAMED_CODES) {
+    return true;
+  }
+  if (
+    code === "Escape" ||
+    code === "Enter" ||
+    code === "NumpadEnter" ||
+    code === "ArrowLeft" ||
+    code === "ArrowRight" ||
+    code === "ArrowUp" ||
+    code === "ArrowDown"
+  ) {
+    return true;
+  }
+  return (
+    /^Key[A-Z]$/.test(code) ||
+    /^Digit[0-9]$/.test(code) ||
+    /^Numpad[0-9]$/.test(code) ||
+    /^F([1-9]|1[0-9]|2[0-4])$/.test(code)
+  );
+}
+
+/**
+ * Returns the physical `e.code` when present and recognized, falling back to
+ * `e.key` (including Russian ЙЦУКЕН → Latin mapping) for synthetic / RDP input.
+ */
+export function resolveKeyCode(e: { code: string; key?: string }): string {
+  if (e.code && isKnownCode(e.code)) {
+    return e.code;
+  }
+  const rawKey = e.key ?? "";
+  if (!rawKey) {
+    return e.code;
+  }
+  const named = KEY_TO_CODE[rawKey];
+  if (named) {
+    return named;
+  }
+  if (/^F([1-9]|1[0-9]|2[0-4])$/i.test(rawKey)) {
+    return rawKey.toUpperCase();
+  }
+  if (/^[a-zA-Z]$/.test(rawKey)) {
+    return `Key${rawKey.toUpperCase()}`;
+  }
+  if (/^[0-9]$/.test(rawKey)) {
+    return `Digit${rawKey}`;
+  }
+  const ruLatin = RU_TO_LATIN[rawKey.toLowerCase()];
+  if (ruLatin) {
+    return `Key${ruLatin}`;
+  }
+  return e.code;
+}
+
+export function isEscapeKey(e: { code: string; key?: string }): boolean {
+  return resolveKeyCode(e) === "Escape";
+}
+
 export function codeToAcceleratorKey(code: string): string | null {
   if (/^Key[A-Z]$/.test(code)) {
     return code.slice(3);
@@ -57,15 +177,16 @@ export function formatLiveModifiers(e: KeyLikeEvent): string {
   if (e.altKey) parts.push("Alt");
   if (e.shiftKey) parts.push("Shift");
   if (e.metaKey) parts.push("Super");
-  return parts.length > 0 ? `${parts.join(" + ")} + …` : "Нажмите сочетание…";
+  return parts.length > 0 ? `${parts.join(" + ")} + …` : "Нажмите клавиши…";
 }
 
 export function formatHotkeyEvent(e: KeyLikeEvent): HotkeyParseResult {
-  if (MODIFIER_CODES.has(e.code)) {
+  const code = resolveKeyCode(e);
+  if (MODIFIER_CODES.has(code)) {
     return { kind: "modifier-only", preview: formatLiveModifiers(e) };
   }
 
-  const key = codeToAcceleratorKey(e.code);
+  const key = codeToAcceleratorKey(code);
   if (!key) {
     return {
       kind: "invalid",

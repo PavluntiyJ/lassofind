@@ -12,6 +12,8 @@
 
   --bg-solid: #202020;
   --bg-mica-tint: rgba(32, 32, 32, 0.48);
+  --bg-topbar-tint: rgba(32, 32, 32, 0.92);
+  --bg-drawer-tint: rgba(32, 32, 32, 0.9);
   --layer-fill: rgba(255, 255, 255, 0.0326);
   --card-bg: rgba(255, 255, 255, 0.0512);
   --card-bg-hover: rgba(255, 255, 255, 0.075);
@@ -76,6 +78,8 @@
 
   --bg-solid: #f3f3f3;
   --bg-mica-tint: rgba(243, 243, 243, 0.45);
+  --bg-topbar-tint: rgba(243, 243, 243, 0.94);
+  --bg-drawer-tint: rgba(243, 243, 243, 0.92);
   --layer-fill: rgba(255, 255, 255, 0.52);
   --card-bg: rgba(255, 255, 255, 0.72);
   --card-bg-hover: rgba(255, 255, 255, 0.92);

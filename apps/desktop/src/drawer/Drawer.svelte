@@ -2,11 +2,14 @@
 import { listen } from "@tauri-apps/api/event";
 import { onMount } from "svelte";
 import type { ActionKind, DrawerState, DrawerTab, EngineSpec, Settings } from "$contracts";
-import { api } from "../lib/api";
+import { type AppStatus, api } from "../lib/api";
+import { resolveKeyCode } from "../lib/hotkey";
+import { cloneSettings } from "../lib/settings-queue";
 import { applyTheme } from "../lib/theme";
 
 let drawer = $state<DrawerState>({ tabs: [], active: null, hasLastCapture: false });
 let settings = $state<Settings | null>(null);
+let status = $state<AppStatus | null>(null);
 let engines = $state<EngineSpec[]>([]);
 let pickerOpen = $state(false);
 let chromeH = $state(78);
@@ -106,7 +109,7 @@ async function alwaysOpenEngineInBrowser(engineId: string, tabId: string) {
   actionError = null;
   try {
     if (settings && !settings.browserOnlyEngines.includes(engineId)) {
-      const next = structuredClone(settings);
+      const next = cloneSettings($state.snapshot(settings));
       next.browserOnlyEngines.push(engineId);
       settings = await api.setSettings(next);
     }
@@ -146,8 +149,17 @@ function onTabsWheel(e: WheelEvent) {
   tabsEl.scrollLeft += e.deltaY;
 }
 
+function syncTheme(s: Settings | null, st: AppStatus | null) {
+  applyTheme(s?.theme ?? "dark", {
+    accentHex: st?.accentHex ?? null,
+    accentLightHex: st?.accentLightHex ?? null,
+    supportsMica: st?.supportsMica ?? false,
+  });
+}
+
 function onKeyDown(e: KeyboardEvent) {
-  if (e.code === "Escape") {
+  const code = resolveKeyCode(e);
+  if (code === "Escape") {
     e.preventDefault();
     if (pickerOpen) {
       pickerOpen = false;
@@ -156,24 +168,24 @@ function onKeyDown(e: KeyboardEvent) {
     }
     return;
   }
-  if (e.ctrlKey && e.code === "KeyW" && activeTab) {
+  if (e.ctrlKey && code === "KeyW" && activeTab) {
     e.preventDefault();
     void closeTab(activeTab.id);
     return;
   }
-  if ((e.ctrlKey && e.code === "KeyR") || e.code === "F5") {
+  if ((e.ctrlKey && code === "KeyR") || code === "F5") {
     if (activeIsEngineView) {
       e.preventDefault();
       void nav("reload");
     }
     return;
   }
-  if (e.altKey && e.code === "ArrowLeft" && activeIsEngineView) {
+  if (e.altKey && code === "ArrowLeft" && activeIsEngineView) {
     e.preventDefault();
     void nav("back");
     return;
   }
-  if (e.altKey && e.code === "ArrowRight" && activeIsEngineView) {
+  if (e.altKey && code === "ArrowRight" && activeIsEngineView) {
     e.preventDefault();
     void nav("forward");
   }
@@ -192,7 +204,7 @@ onMount(() => {
     const uSettings = await listen<Settings>("settings:changed", (ev) => {
       if (!disposed) {
         settings = ev.payload;
-        applyTheme(ev.payload.theme);
+        syncTheme(ev.payload, status);
       }
     });
     if (disposed) {
@@ -212,12 +224,9 @@ onMount(() => {
       if (!disposed) {
         drawer = initialState;
         settings = s;
+        status = st;
         engines = eng;
-        applyTheme(s.theme, {
-          accentHex: st?.accentHex ?? null,
-          accentLightHex: st?.accentLightHex ?? null,
-          supportsMica: st?.supportsMica ?? false,
-        });
+        syncTheme(s, st);
       }
     } catch (e) {
       if (!disposed) actionError = String(e);
@@ -577,7 +586,7 @@ onMount(() => {
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    background: var(--bg-mica-tint);
+    background: var(--bg-drawer-tint);
     border-left: 1px solid var(--acrylic-border);
   }
 
