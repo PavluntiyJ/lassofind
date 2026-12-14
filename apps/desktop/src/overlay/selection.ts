@@ -1,4 +1,4 @@
-import type { PhysicalPoint, PhysicalRect, Selection } from "$contracts";
+import type { ActionButton, ActionKind, PhysicalPoint, PhysicalRect, Selection } from "$contracts";
 
 export interface CssRect {
   x: number;
@@ -22,8 +22,37 @@ export interface BarPosition {
   top: number;
 }
 
+export type ResizeHandle = "n" | "s" | "e" | "w" | "nw" | "ne" | "sw" | "se";
+export type HandleKind = "move" | ResizeHandle;
+
+export interface ShortcutKeyLike {
+  code: string;
+  ctrlKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+}
+
+export type OverlayShortcutMatch =
+  | { kind: "cancel" }
+  | { kind: "toggle-mode" }
+  | { kind: "select-all" }
+  | { kind: "nudge"; dx: number; dy: number }
+  | { kind: "action"; action: ActionKind };
+
 const MIN_SELECTION_CSS = 6;
 const LASSO_MIN_STEP_SQ = 16; // 4 px distance squared
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.min(Math.max(v, min), max);
+}
+
+export function clampPoint(point: CssPoint, viewport: ViewportSize): CssPoint {
+  return {
+    x: clamp(point.x, 0, Math.max(0, viewport.width)),
+    y: clamp(point.y, 0, Math.max(0, viewport.height)),
+  };
+}
 
 export function normalizeCssRect(a: CssPoint, b: CssPoint): CssRect {
   const x = Math.min(a.x, b.x);
@@ -33,6 +62,74 @@ export function normalizeCssRect(a: CssPoint, b: CssPoint): CssRect {
     y,
     width: Math.abs(a.x - b.x),
     height: Math.abs(a.y - b.y),
+  };
+}
+
+export function clampRect(rect: CssRect, viewport: ViewportSize): CssRect {
+  const x0 = clamp(rect.x, 0, Math.max(0, viewport.width));
+  const y0 = clamp(rect.y, 0, Math.max(0, viewport.height));
+  const x1 = clamp(rect.x + rect.width, x0, Math.max(0, viewport.width));
+  const y1 = clamp(rect.y + rect.height, y0, Math.max(0, viewport.height));
+  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+}
+
+export function moveCssRect(
+  origin: CssRect,
+  dx: number,
+  dy: number,
+  viewport: ViewportSize,
+): CssRect {
+  const width = Math.min(origin.width, Math.max(0, viewport.width));
+  const height = Math.min(origin.height, Math.max(0, viewport.height));
+  const maxX = Math.max(0, viewport.width - width);
+  const maxY = Math.max(0, viewport.height - height);
+  return {
+    x: Math.round(clamp(origin.x + dx, 0, maxX)),
+    y: Math.round(clamp(origin.y + dy, 0, maxY)),
+    width,
+    height,
+  };
+}
+
+export function nudgeCssRect(
+  rect: CssRect,
+  dx: number,
+  dy: number,
+  viewport: ViewportSize,
+): CssRect {
+  return moveCssRect(rect, dx, dy, viewport);
+}
+
+export function resizeCssRect(
+  origin: CssRect,
+  handle: ResizeHandle,
+  dx: number,
+  dy: number,
+  viewport: ViewportSize,
+): CssRect {
+  let left = origin.x;
+  let top = origin.y;
+  let right = origin.x + origin.width;
+  let bottom = origin.y + origin.height;
+
+  if (handle.includes("w")) {
+    left = clamp(origin.x + dx, 0, right - MIN_SELECTION_CSS);
+  }
+  if (handle.includes("e")) {
+    right = clamp(origin.x + origin.width + dx, left + MIN_SELECTION_CSS, viewport.width);
+  }
+  if (handle.includes("n")) {
+    top = clamp(origin.y + dy, 0, bottom - MIN_SELECTION_CSS);
+  }
+  if (handle.includes("s")) {
+    bottom = clamp(origin.y + origin.height + dy, top + MIN_SELECTION_CSS, viewport.height);
+  }
+
+  return {
+    x: Math.round(left),
+    y: Math.round(top),
+    width: Math.round(right - left),
+    height: Math.round(bottom - top),
   };
 }
 
@@ -70,10 +167,6 @@ export function appendLassoPoint(points: CssPoint[], next: CssPoint): CssPoint[]
   const dy = next.y - last.y;
   if (dx * dx + dy * dy < LASSO_MIN_STEP_SQ) return points;
   return [...points, next];
-}
-
-function clamp(v: number, min: number, max: number): number {
-  return Math.min(Math.max(v, min), max);
 }
 
 export function toFramePhysicalPoint(
@@ -127,22 +220,182 @@ export function buildSelection(
   };
 }
 
+function rectsOverlap(a: CssRect, b: CssRect): boolean {
+  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
+function topPillAvoidRect(viewport: ViewportSize, topSafeZoneHeight: number): CssRect {
+  const pillHalf = 140;
+  const cx = viewport.width / 2;
+  return {
+    x: Math.max(0, cx - pillHalf),
+    y: 0,
+    width: Math.min(viewport.width, pillHalf * 2),
+    height: topSafeZoneHeight,
+  };
+}
+
 export function computeBarPosition(
   rect: CssRect,
   barWidth: number,
   barHeight: number,
   viewport: ViewportSize,
+  topSafeZoneHeight = 60,
 ): BarPosition {
   const margin = 12;
   const centerX = rect.x + rect.width / 2;
   const maxLeft = Math.max(margin, viewport.width - barWidth - margin);
-  const left = clamp(Math.round(centerX - barWidth / 2), margin, maxLeft);
+  const centeredLeft = clamp(Math.round(centerX - barWidth / 2), margin, maxLeft);
+  const pillZone = topPillAvoidRect(viewport, topSafeZoneHeight);
 
-  const belowTop = rect.y + rect.height + margin;
-  const aboveTop = rect.y - barHeight - margin;
-  let top = belowTop;
-  if (belowTop + barHeight + margin > viewport.height) {
-    top = aboveTop >= margin ? aboveTop : Math.max(margin, viewport.height - barHeight - margin);
+  const fitsOutsideTop = (left: number, top: number) =>
+    left >= margin &&
+    left + barWidth + margin <= viewport.width &&
+    top >= margin &&
+    top + barHeight + margin <= viewport.height &&
+    !rectsOverlap({ x: left, y: top, width: barWidth, height: barHeight }, pillZone);
+
+  // 1. Below selection
+  const belowTop = Math.round(rect.y + rect.height + margin);
+  if (fitsOutsideTop(centeredLeft, belowTop)) {
+    return { left: centeredLeft, top: belowTop };
   }
-  return { left, top: Math.round(top) };
+
+  // 2. Above selection (staying clear of the top capsule)
+  const aboveTop = Math.round(rect.y - barHeight - margin);
+  if (fitsOutsideTop(centeredLeft, aboveTop)) {
+    return { left: centeredLeft, top: aboveTop };
+  }
+
+  // 3. Right or left of tall selections
+  const midTop = Math.round(
+    clamp(
+      rect.y + rect.height / 2 - barHeight / 2,
+      margin,
+      Math.max(margin, viewport.height - barHeight - margin),
+    ),
+  );
+  const rightLeft = Math.round(rect.x + rect.width + margin);
+  if (
+    fitsOutsideTop(rightLeft, midTop) &&
+    !rectsOverlap({ x: rightLeft, y: midTop, width: barWidth, height: barHeight }, rect)
+  ) {
+    return { left: rightLeft, top: midTop };
+  }
+  const leftLeft = Math.round(rect.x - barWidth - margin);
+  if (
+    fitsOutsideTop(leftLeft, midTop) &&
+    !rectsOverlap({ x: leftLeft, y: midTop, width: barWidth, height: barHeight }, rect)
+  ) {
+    return { left: leftLeft, top: midTop };
+  }
+
+  // 4. Fallback inside bottom edge (never colliding with top capsule)
+  const fallbackTop = Math.round(
+    clamp(
+      viewport.height - barHeight - margin,
+      topSafeZoneHeight + 4,
+      Math.max(margin, viewport.height - barHeight - margin),
+    ),
+  );
+  return { left: centeredLeft, top: fallbackTop };
+}
+
+export function computeSizePillPosition(
+  rect: CssRect,
+  pillWidth: number,
+  pillHeight: number,
+  viewport: ViewportSize,
+  topSafeZoneHeight = 60,
+): BarPosition {
+  const margin = 8;
+  const maxLeft = Math.max(margin, viewport.width - pillWidth - margin);
+  const left = Math.round(clamp(rect.x, margin, maxLeft));
+  const preferredTop = Math.round(rect.y - pillHeight - margin);
+  const pillZone = topPillAvoidRect(viewport, topSafeZoneHeight);
+
+  if (
+    preferredTop >= margin &&
+    !rectsOverlap({ x: left, y: preferredTop, width: pillWidth, height: pillHeight }, pillZone)
+  ) {
+    return { left, top: preferredTop };
+  }
+  const insideTop = Math.round(
+    clamp(rect.y + margin, margin, Math.max(margin, viewport.height - pillHeight - margin)),
+  );
+  return { left, top: insideTop };
+}
+
+export function matchOverlayShortcut(
+  e: ShortcutKeyLike,
+  actions: ActionButton[],
+  hasSelection: boolean,
+): OverlayShortcutMatch | null {
+  if (e.code === "Escape") {
+    return { kind: "cancel" };
+  }
+
+  const anyMetaAlt = e.altKey || e.metaKey;
+  if (anyMetaAlt) {
+    return null;
+  }
+
+  if (e.ctrlKey) {
+    if (e.code === "KeyA") {
+      return { kind: "select-all" };
+    }
+    if (e.code === "KeyC" && hasSelection) {
+      return { kind: "action", action: { kind: "copy_image" } };
+    }
+    return null;
+  }
+
+  if (e.code === "KeyL" && !e.shiftKey) {
+    return { kind: "toggle-mode" };
+  }
+
+  if (!hasSelection) {
+    return null;
+  }
+
+  const step = e.shiftKey ? 10 : 1;
+  switch (e.code) {
+    case "ArrowLeft":
+      return { kind: "nudge", dx: -step, dy: 0 };
+    case "ArrowRight":
+      return { kind: "nudge", dx: step, dy: 0 };
+    case "ArrowUp":
+      return { kind: "nudge", dx: 0, dy: -step };
+    case "ArrowDown":
+      return { kind: "nudge", dx: 0, dy: step };
+    case "Enter":
+    case "NumpadEnter": {
+      const primary = actions.find((b) => b.action.kind === "search") ?? actions[0];
+      return primary ? { kind: "action", action: primary.action } : null;
+    }
+    default:
+      break;
+  }
+
+  if (e.shiftKey) {
+    return null;
+  }
+
+  let shortcut: string | null = null;
+  if (/^Digit[1-9]$/.test(e.code)) {
+    shortcut = e.code.slice(5);
+  } else if (/^Numpad[1-9]$/.test(e.code)) {
+    shortcut = e.code.slice(6);
+  } else if (e.code === "KeyC") {
+    shortcut = "C";
+  } else if (e.code === "KeyT") {
+    shortcut = "T";
+  } else if (e.code === "KeyR") {
+    shortcut = "R";
+  }
+  if (!shortcut) {
+    return null;
+  }
+  const hit = actions.find((btn) => btn.shortcut?.toUpperCase() === shortcut);
+  return hit ? { kind: "action", action: hit.action } : null;
 }

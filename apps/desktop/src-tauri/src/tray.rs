@@ -1,23 +1,77 @@
-//! Tray icon and menu. Left click starts a capture.
+//! Tray icon and menu. Left click starts a capture; right-click menu reflects
+//! the active hotkey and lets the user switch between Drawer and Browser mode.
 
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager};
+use vs_core::settings::{ResultMode, Settings};
 
 use crate::{request_capture, show_main};
 
-pub(crate) fn init(app: &tauri::App) -> tauri::Result<()> {
-    let capture = MenuItem::with_id(app, "capture", "Найти на экране", true, None::<&str>)?;
-    let settings = MenuItem::with_id(app, "settings", "Настройки", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
-    let separator = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&capture, &settings, &separator, &quit])?;
+const TRAY_ID: &str = "main";
 
-    let mut tray = TrayIconBuilder::with_id("main")
-        .tooltip("Visual Search")
+fn tooltip_text(settings: &Settings) -> String {
+    format!("Visual Search ({})", settings.hotkey)
+}
+
+fn build_menu<M: Manager<tauri::Wry>>(
+    manager: &M,
+    settings: &Settings,
+) -> tauri::Result<Menu<tauri::Wry>> {
+    let capture = MenuItem::with_id(
+        manager,
+        "capture",
+        format!("Найти на экране ({})", settings.hotkey),
+        true,
+        None::<&str>,
+    )?;
+    let sep_top = PredefinedMenuItem::separator(manager)?;
+    let mode_drawer = CheckMenuItem::with_id(
+        manager,
+        "mode_drawer",
+        "Встроенная панель",
+        true,
+        settings.result_mode == ResultMode::Drawer,
+        None::<&str>,
+    )?;
+    let mode_browser = CheckMenuItem::with_id(
+        manager,
+        "mode_browser",
+        "Браузер по умолчанию",
+        true,
+        settings.result_mode == ResultMode::Browser,
+        None::<&str>,
+    )?;
+    let sep_bottom = PredefinedMenuItem::separator(manager)?;
+    let settings_item = MenuItem::with_id(manager, "settings", "Настройки…", true, None::<&str>)?;
+    let quit = MenuItem::with_id(manager, "quit", "Выход", true, None::<&str>)?;
+
+    Menu::with_items(
+        manager,
+        &[
+            &capture,
+            &sep_top,
+            &mode_drawer,
+            &mode_browser,
+            &sep_bottom,
+            &settings_item,
+            &quit,
+        ],
+    )
+}
+
+pub(crate) fn init(app: &tauri::App) -> tauri::Result<()> {
+    let settings = crate::settings_store::current(app.handle());
+    let menu = build_menu(app, &settings)?;
+
+    let mut tray = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip(tooltip_text(&settings))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "capture" => request_capture(app),
+            "mode_drawer" => crate::settings_store::set_result_mode(app, ResultMode::Drawer),
+            "mode_browser" => crate::settings_store::set_result_mode(app, ResultMode::Browser),
             "settings" => show_main(app),
             "quit" => app.exit(0),
             _ => {}
@@ -37,4 +91,16 @@ pub(crate) fn init(app: &tauri::App) -> tauri::Result<()> {
     }
     tray.build(app)?;
     Ok(())
+}
+
+/// Refreshes tray tooltip and menu items after settings change.
+pub(crate) fn refresh(app: &AppHandle) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    let settings = crate::settings_store::current(app);
+    let _ = tray.set_tooltip(Some(tooltip_text(&settings)));
+    if let Ok(menu) = build_menu(app, &settings) {
+        let _ = tray.set_menu(Some(menu));
+    }
 }

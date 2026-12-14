@@ -2,6 +2,7 @@
 import type { EngineId } from "./EngineId";
 import type { LanguageTag } from "./LanguageTag";
 import type { ResultMode } from "./ResultMode";
+import type { ThemePreference } from "./ThemePreference";
 import type { TranslateProvider } from "./TranslateProvider";
 import type { WebviewProfile } from "./WebviewProfile";
 
@@ -10,6 +11,14 @@ export type Settings = { schemaVersion: number,
  * Accelerator string, e.g. `Alt+S`.
  */
 hotkey: string, resultMode: ResultMode, 
+/**
+ * Visual theme preference (system / dark / light).
+ */
+theme: ThemePreference, 
+/**
+ * Remembered logical width of the results drawer in pixels.
+ */
+drawerWidth: number, 
 /**
  * Engines in display order; ids missing from the registry are ignored.
  */

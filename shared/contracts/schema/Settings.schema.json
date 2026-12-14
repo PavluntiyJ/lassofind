@@ -28,6 +28,13 @@
         "$ref": "#/$defs/EngineId"
       }
     },
+    "drawerWidth": {
+      "description": "Remembered logical width of the results drawer in pixels.",
+      "type": "integer",
+      "format": "uint32",
+      "default": 500,
+      "minimum": 0
+    },
     "engineOrder": {
       "description": "Engines in display order; ids missing from the registry are ignored.",
       "type": "array",
@@ -71,6 +78,11 @@
       "default": 1,
       "minimum": 0
     },
+    "theme": {
+      "description": "Visual theme preference (system / dark / light).",
+      "$ref": "#/$defs/ThemePreference",
+      "default": "system"
+    },
     "translateProvider": {
       "$ref": "#/$defs/TranslateProvider",
       "default": "google"
@@ -105,6 +117,22 @@
           "description": "Slide-in panel with one embedded webview per engine.",
           "type": "string",
           "const": "drawer"
+        }
+      ]
+    },
+    "ThemePreference": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "dark",
+            "light"
+          ]
+        },
+        {
+          "description": "Follow the operating system dark/light theme.",
+          "type": "string",
+          "const": "system"
         }
       ]
     },

@@ -47,6 +47,19 @@
           ]
         },
         {
+          "description": "Copy the cropped image directly to the clipboard.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "copy_image"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
           "description": "Recognise text and show it (copied to the clipboard when enabled).",
           "type": "object",
           "properties": {

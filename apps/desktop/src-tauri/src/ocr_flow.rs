@@ -35,7 +35,14 @@ pub(crate) fn run(app: &AppHandle, captured: &Captured, translate: bool) -> Resu
     if translate {
         open_translator(app, &text)
     } else {
-        crate::drawer::show_text(app, text, engine.name().to_owned(), &captured.monitor)
+        crate::drawer::show_text(
+            app,
+            text,
+            engine.name().to_owned(),
+            result.languages,
+            settings.copy_ocr_text,
+            &captured.monitor,
+        )
     }
 }
 
@@ -72,6 +79,24 @@ fn open_translator(app: &AppHandle, text: &str) -> Result<(), String> {
 #[tauri::command]
 pub(crate) fn ocr_copy(app: AppHandle, text: String) -> Result<(), String> {
     copy(&app, &text)
+}
+
+/// Copies arbitrary text (e.g. PowerShell/CLI command from Settings).
+#[tauri::command]
+pub(crate) fn copy_text(app: AppHandle, text: String) -> Result<(), String> {
+    copy(&app, &text)
+}
+
+/// Opens Windows Language Settings so the user can install an OCR language pack.
+#[tauri::command]
+pub(crate) fn open_language_settings(app: AppHandle) -> Result<(), String> {
+    if cfg!(windows) {
+        app.opener()
+            .open_url("ms-settings:regionlanguage", None::<&str>)
+            .map_err(|e| format!("Не удалось открыть параметры языка: {e}"))
+    } else {
+        Err("Откройте параметры пакетов `tesseract-ocr` в вашей системе".into())
+    }
 }
 
 /// Translates (possibly edited) text from the drawer's text tab.

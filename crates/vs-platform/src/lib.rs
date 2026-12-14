@@ -12,8 +12,9 @@ pub mod capture;
 pub mod display;
 pub mod ocr;
 pub mod session;
+pub mod theme;
 
-use vs_core::platform::{OcrEngine, ScreenCapturer};
+use vs_core::platform::{LanguageTag, OcrEngine, ScreenCapturer};
 
 /// The capturer for the current session.
 pub fn default_capturer() -> Box<dyn ScreenCapturer> {
@@ -36,4 +37,22 @@ pub fn available_ocr_engines() -> Vec<Box<dyn OcrEngine>> {
         engines.push(Box::new(tesseract));
     }
     engines
+}
+
+/// Deduplicated OCR language tags installed on this machine across available engines.
+pub fn available_ocr_languages() -> Vec<LanguageTag> {
+    let mut out: Vec<LanguageTag> = Vec::new();
+    for engine in available_ocr_engines() {
+        if let Ok(langs) = engine.available_languages() {
+            for lang in langs {
+                if !out
+                    .iter()
+                    .any(|existing| existing.0.eq_ignore_ascii_case(&lang.0))
+                {
+                    out.push(lang);
+                }
+            }
+        }
+    }
+    out
 }

@@ -114,14 +114,7 @@ impl OcrEngine for TesseractCli {
 
     fn recognize(&self, image: &RgbaImage, languages: &[LanguageTag]) -> PlatformResult<OcrResult> {
         let available = self.available_languages()?;
-        let wanted: Vec<&LanguageTag> = languages
-            .iter()
-            .filter(|l| {
-                available
-                    .iter()
-                    .any(|a| a.0 == to_tesseract(l) || *a == **l)
-            })
-            .collect();
+        let wanted = match_available_languages(&available, languages);
         if wanted.is_empty() {
             return Err(PlatformError::Missing(format!(
                 "Tesseract language data for {:?} (install e.g. tesseract-ocr-rus)",
@@ -176,6 +169,22 @@ impl OcrEngine for TesseractCli {
     }
 }
 
+/// Filters `requested` tags against `available` tags using Tesseract codes.
+pub(crate) fn match_available_languages<'a>(
+    available: &[LanguageTag],
+    requested: &'a [LanguageTag],
+) -> Vec<&'a LanguageTag> {
+    requested
+        .iter()
+        .filter(|l| {
+            let want = to_tesseract(l);
+            available
+                .iter()
+                .any(|a| to_tesseract(a) == want || *a == **l)
+        })
+        .collect()
+}
+
 /// Parses Tesseract TSV (level 5 rows are words) into lines.
 pub(crate) fn parse_tsv(tsv: &str) -> OcrResult {
     let mut lines: BTreeMap<(u32, u32, u32, u32), OcrLine> = BTreeMap::new();
@@ -226,6 +235,20 @@ mod tests {
         assert_eq!(to_tesseract(&LanguageTag("ru-RU".into())), "rus");
         assert_eq!(to_tesseract(&LanguageTag("xx".into())), "xx");
         assert_eq!(from_tesseract("eng"), LanguageTag("en".into()));
+    }
+
+    #[test]
+    fn matches_regional_tags_to_installed_tesseract_langs() {
+        let available = vec![LanguageTag("en".into()), LanguageTag("ru".into())];
+        let requested = vec![
+            LanguageTag("en-US".into()),
+            LanguageTag("ru-RU".into()),
+            LanguageTag("ja".into()),
+        ];
+        let matched = match_available_languages(&available, &requested);
+        assert_eq!(matched.len(), 2);
+        assert_eq!(matched[0].0, "en-US");
+        assert_eq!(matched[1].0, "ru-RU");
     }
 
     #[test]

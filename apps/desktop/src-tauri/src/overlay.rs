@@ -1,10 +1,12 @@
 //! Overlay windows: one pre-created, hidden, transparent window per monitor
 //! (spike S1). On a capture: re-read the layout, reconcile the pool, capture
-//! all monitors in memory, arm each window (`overlay:arm`), show a window
-//! only after its page called `overlay_ready`.
+//! all monitors in memory, arm each window (`overlay:arm` or `overlay_mounted`
+//! handshake), show a window only after its page called `overlay_ready`, and
+//! focus the monitor under the cursor.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use image::RgbaImage;
 use tauri::http::{Request, Response, StatusCode, header};
@@ -15,7 +17,7 @@ use tauri::{
 };
 use vs_core::actions::{ActionButton, ActionKind, OverlayArm, OverlaySubmit};
 use vs_core::engines::EngineRegistry;
-use vs_core::geometry::{DisplayLayout, MonitorId, MonitorInfo, PhysicalRect};
+use vs_core::geometry::{DisplayLayout, MonitorId, MonitorInfo, PhysicalPoint, PhysicalRect};
 use vs_core::image_prep::{LASSO_FILL_OPAQUE, crop_selection};
 use vs_core::platform::MonitorFrame;
 use vs_core::settings::Settings;
@@ -25,6 +27,7 @@ use vs_core::settings::Settings;
 pub(crate) const FRAME_SCHEME: &str = "vsframe";
 
 const BMP_HEADER_LEN: usize = 14 + 40;
+const ARM_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PoolEntry {
@@ -161,10 +164,60 @@ struct OverlayInner {
     capturing: bool,
     pool: PoolPlan,
     raw_frames: HashMap<MonitorId, MonitorFrame>,
+    mounted: HashSet<String>,
+    pending_arms: HashMap<String, OverlayArm>,
+    shown: HashSet<String>,
+    armed_labels: HashSet<String>,
+    focus_label: Option<String>,
+}
+
+impl OverlayInner {
+    fn reset_session(&mut self) -> Vec<String> {
+        self.active = false;
+        self.raw_frames.clear();
+        self.pending_arms.clear();
+        self.shown.clear();
+        self.armed_labels.clear();
+        self.focus_label = None;
+        self.pool
+            .entries
+            .values()
+            .map(|e| e.label.clone())
+            .collect()
+    }
+
+    fn register_mounted(&mut self, label: &str) -> Option<OverlayArm> {
+        self.mounted.insert(label.to_owned());
+        if !self.active {
+            return None;
+        }
+        let arm = self.pending_arms.remove(label)?;
+        (arm.epoch == self.epoch).then_some(arm)
+    }
+
+    fn mark_ready(&mut self, epoch: u64, label: &str) -> Option<String> {
+        if !self.active || self.epoch != epoch {
+            return None;
+        }
+        self.shown.insert(label.to_owned());
+        let focus = self.focus_label.as_deref()?;
+        if label == focus
+            || (!self.armed_labels.is_empty() && self.shown.len() >= self.armed_labels.len())
+        {
+            Some(focus.to_owned())
+        } else {
+            None
+        }
+    }
+
+    fn watchdog_timed_out(&self, epoch: u64) -> bool {
+        self.active && self.epoch == epoch && self.shown.is_empty()
+    }
 }
 
 struct OverlayState {
     inner: Mutex<OverlayInner>,
+    reconcile_lock: Mutex<()>,
     frames: Arc<FrameStore>,
 }
 
@@ -172,9 +225,28 @@ impl Default for OverlayState {
     fn default() -> Self {
         Self {
             inner: Mutex::new(OverlayInner::default()),
+            reconcile_lock: Mutex::new(()),
             frames: Arc::new(FrameStore::default()),
         }
     }
+}
+
+fn resolve_focus_label(
+    entries: &BTreeMap<MonitorId, PoolEntry>,
+    layout: &DisplayLayout,
+    cursor: Option<PhysicalPoint>,
+) -> Option<String> {
+    if let Some(pt) = cursor
+        && let Some(mon) = layout.monitor_at(pt)
+        && let Some(entry) = entries.get(&mon.id)
+    {
+        return Some(entry.label.clone());
+    }
+    entries
+        .values()
+        .find(|e| e.monitor.is_primary)
+        .or_else(|| entries.values().next())
+        .map(|e| e.label.clone())
 }
 
 /// Converts monitor ids like `\\.\DISPLAY1` into URL/label-safe tokens.
@@ -268,6 +340,11 @@ pub(crate) fn build_action_buttons(
     }
 
     buttons.push(ActionButton {
+        label: "Копировать".into(),
+        action: ActionKind::CopyImage,
+        shortcut: Some("C".into()),
+    });
+    buttons.push(ActionButton {
         label: "OCR".into(),
         action: ActionKind::Ocr,
         shortcut: Some("T".into()),
@@ -343,10 +420,11 @@ fn create_overlay_window(
     Ok(w)
 }
 
-fn apply_ops(app: &AppHandle, pool: &mut PoolPlan, ops: Vec<PoolOp>) {
+fn apply_ops(app: &AppHandle, pool: &mut PoolPlan, ops: Vec<PoolOp>, destroyed: &mut Vec<String>) {
     for op in ops {
         match op {
             PoolOp::Destroy { label, .. } => {
+                destroyed.push(label.clone());
                 if let Some(w) = app.get_webview_window(&label) {
                     let _ = w.destroy();
                 }
@@ -368,18 +446,12 @@ fn apply_ops(app: &AppHandle, pool: &mut PoolPlan, ops: Vec<PoolOp>) {
 
 fn hide_all_and_clear(app: &AppHandle, state: &OverlayState) {
     let labels: Vec<String> = if let Ok(mut inner) = state.inner.lock() {
-        inner.active = false;
-        inner.raw_frames.clear();
-        inner
-            .pool
-            .entries
-            .values()
-            .map(|e| e.label.clone())
-            .collect()
+        inner.reset_session()
     } else {
         Vec::new()
     };
     state.frames.clear();
+    crate::hotkey::disarm_escape(app);
     for label in labels {
         let _ = app.emit_to(&label, "overlay:disarm", ());
         if let Some(w) = app.get_webview_window(&label) {
@@ -392,6 +464,9 @@ fn reconcile_layout(app: &AppHandle, layout: &DisplayLayout) {
     let Some(state) = app.try_state::<OverlayState>() else {
         return;
     };
+    let Ok(_reconcile_guard) = state.reconcile_lock.lock() else {
+        return;
+    };
     let mut labels_to_hide = Vec::new();
     let ops = {
         let Ok(mut inner) = state.inner.lock() else {
@@ -399,19 +474,13 @@ fn reconcile_layout(app: &AppHandle, layout: &DisplayLayout) {
         };
         let ops = inner.pool.plan(layout);
         if inner.active && !ops.is_empty() {
-            inner.active = false;
-            inner.raw_frames.clear();
-            labels_to_hide = inner
-                .pool
-                .entries
-                .values()
-                .map(|e| e.label.clone())
-                .collect();
+            labels_to_hide = inner.reset_session();
         }
         ops
     };
     if !labels_to_hide.is_empty() {
         state.frames.clear();
+        crate::hotkey::disarm_escape(app);
         for label in labels_to_hide {
             let _ = app.emit_to(&label, "overlay:disarm", ());
             if let Some(w) = app.get_webview_window(&label) {
@@ -428,7 +497,8 @@ fn reconcile_layout(app: &AppHandle, layout: &DisplayLayout) {
     } else {
         return;
     };
-    apply_ops(app, &mut plan_copy, ops);
+    let mut destroyed = Vec::new();
+    apply_ops(app, &mut plan_copy, ops, &mut destroyed);
 
     // Re-check geometry after move/create (WM_DPICHANGED can resize on move).
     let mismatched: Vec<(MonitorId, String)> = plan_copy
@@ -440,6 +510,7 @@ fn reconcile_layout(app: &AppHandle, layout: &DisplayLayout) {
         })
         .collect();
     for (id, label) in mismatched {
+        destroyed.push(label.clone());
         plan_copy.forget(&id);
         if let Some(w) = app.get_webview_window(&label) {
             let _ = w.destroy();
@@ -447,11 +518,14 @@ fn reconcile_layout(app: &AppHandle, layout: &DisplayLayout) {
     }
     let fix_ops = plan_copy.plan(layout);
     if !fix_ops.is_empty() {
-        apply_ops(app, &mut plan_copy, fix_ops);
+        apply_ops(app, &mut plan_copy, fix_ops, &mut destroyed);
     }
 
     if let Ok(mut inner) = state.inner.lock() {
         inner.pool = plan_copy;
+        if !destroyed.is_empty() {
+            inner.mounted.retain(|label| !destroyed.contains(label));
+        }
     }
 }
 
@@ -461,6 +535,16 @@ pub(crate) fn reconcile(app: &AppHandle) {
         return;
     };
     reconcile_layout(app, &layout);
+}
+
+/// Cancels any active capture session (called from global Escape fallback).
+pub(crate) fn cancel_active(app: &AppHandle) {
+    if let Some(state) = app.try_state::<OverlayState>() {
+        let active = state.inner.lock().is_ok_and(|inner| inner.active);
+        if active {
+            hide_all_and_clear(app, &state);
+        }
+    }
 }
 
 /// Starts a capture session (hotkey, tray, CLI).
@@ -485,6 +569,12 @@ pub(crate) fn start_capture(app: &AppHandle) {
 
     let app = app.clone();
     std::thread::spawn(move || {
+        crate::drawer::clear_last_capture(&app);
+        let cursor = app.cursor_position().ok().map(|p| PhysicalPoint {
+            x: p.x.round() as i32,
+            y: p.y.round() as i32,
+        });
+
         let capturer = vs_platform::default_capturer();
         let captured = capturer.capture_all();
         let Some(state) = app.try_state::<OverlayState>() else {
@@ -514,44 +604,110 @@ pub(crate) fn start_capture(app: &AppHandle) {
         };
         reconcile_layout(&app, &layout);
 
+        // Pre-encode BMPs outside the inner mutex so lock hold time stays sub-millisecond.
+        let prepared: Vec<(String, Vec<u8>, MonitorFrame)> = frames
+            .into_iter()
+            .map(|frame| {
+                let key = monitor_key(&frame.monitor.id.0);
+                let bmp = encode_bmp(&frame.image);
+                (key, bmp, frame)
+            })
+            .collect();
+
         let settings = crate::settings_store::current(&app);
         let actions = build_action_buttons(&settings, &app.state::<crate::AppState>().registry);
 
-        let mut arms: Vec<(String, OverlayArm)> = Vec::new();
+        let mut immediate_arms: Vec<(String, OverlayArm)> = Vec::new();
+        let armed_epoch: Option<u64>;
         {
             let Ok(mut inner) = state.inner.lock() else {
                 return;
             };
             inner.capturing = false;
+            let focus_label = resolve_focus_label(&inner.pool.entries, &layout, cursor);
+
+            let mut matched = 0usize;
+            for (_, _, frame) in &prepared {
+                if inner.pool.entries.contains_key(&frame.monitor.id) {
+                    matched += 1;
+                }
+            }
+            if matched == 0 {
+                let _ = inner.reset_session();
+                state.frames.clear();
+                drop(inner);
+                crate::drawer::show_error(
+                    &app,
+                    "Не удалось подготовить окна выделения для мониторов",
+                    None,
+                );
+                return;
+            }
+
             inner.epoch += 1;
             let epoch = inner.epoch;
+            armed_epoch = Some(epoch);
             inner.active = true;
             inner.raw_frames.clear();
+            inner.pending_arms.clear();
+            inner.shown.clear();
+            inner.armed_labels.clear();
+            inner.focus_label = focus_label;
             state.frames.clear();
 
-            for frame in frames {
-                let key = monitor_key(&frame.monitor.id.0);
-                let bmp = encode_bmp(&frame.image);
+            for (key, bmp, frame) in prepared {
                 state.frames.put(&key, epoch, bmp);
                 if let Some(entry) = inner.pool.entries.get(&frame.monitor.id) {
-                    arms.push((
-                        entry.label.clone(),
-                        OverlayArm {
-                            epoch,
-                            monitor: frame.monitor.clone(),
-                            frame_url: frame_url(&key, epoch),
-                            actions: actions.clone(),
-                        },
-                    ));
+                    let label = entry.label.clone();
+                    let arm = OverlayArm {
+                        epoch,
+                        monitor: frame.monitor.clone(),
+                        frame_url: frame_url(&key, epoch),
+                        actions: actions.clone(),
+                    };
+                    inner.armed_labels.insert(label.clone());
+                    if inner.mounted.contains(&label) {
+                        immediate_arms.push((label, arm));
+                    } else {
+                        inner.pending_arms.insert(label, arm);
+                    }
                 }
                 inner.raw_frames.insert(frame.monitor.id.clone(), frame);
             }
         }
 
-        for (label, arm) in arms {
+        crate::hotkey::arm_escape(&app);
+        for (label, arm) in immediate_arms {
             let _ = app.emit_to(&label, "overlay:arm", &arm);
         }
+
+        if let Some(epoch) = armed_epoch {
+            let watchdog_app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(ARM_WATCHDOG_TIMEOUT);
+                let Some(state) = watchdog_app.try_state::<OverlayState>() else {
+                    return;
+                };
+                let timed_out = state
+                    .inner
+                    .lock()
+                    .is_ok_and(|inner| inner.watchdog_timed_out(epoch));
+                if timed_out {
+                    eprintln!(
+                        "visual-search: overlay arm timed out for epoch {epoch}, resetting state"
+                    );
+                    hide_all_and_clear(&watchdog_app, &state);
+                }
+            });
+        }
     });
+}
+
+#[tauri::command]
+pub(crate) fn overlay_mounted(app: AppHandle, label: String) -> Option<OverlayArm> {
+    let state = app.try_state::<OverlayState>()?;
+    let mut inner = state.inner.lock().ok()?;
+    inner.register_mounted(&label)
 }
 
 #[tauri::command]
@@ -559,7 +715,28 @@ pub(crate) fn overlay_ready(app: AppHandle, epoch: u64, label: String) {
     let Some(state) = app.try_state::<OverlayState>() else {
         return;
     };
-    let is_primary = {
+    let focus_target = {
+        let Ok(mut inner) = state.inner.lock() else {
+            return;
+        };
+        inner.mark_ready(epoch, &label)
+    };
+    if let Some(window) = app.get_webview_window(&label) {
+        let _ = window.show();
+    }
+    if let Some(target_label) = focus_target
+        && let Some(target_win) = app.get_webview_window(&target_label)
+    {
+        let _ = target_win.set_focus();
+    }
+}
+
+#[tauri::command]
+pub(crate) fn overlay_active_selection(app: AppHandle, epoch: u64, source_label: String) {
+    let Some(state) = app.try_state::<OverlayState>() else {
+        return;
+    };
+    let others: Vec<String> = {
         let Ok(inner) = state.inner.lock() else {
             return;
         };
@@ -567,17 +744,14 @@ pub(crate) fn overlay_ready(app: AppHandle, epoch: u64, label: String) {
             return;
         }
         inner
-            .pool
-            .entries
-            .values()
-            .find(|e| e.label == label)
-            .is_some_and(|e| e.monitor.is_primary)
+            .armed_labels
+            .iter()
+            .filter(|label| *label != &source_label)
+            .cloned()
+            .collect()
     };
-    if let Some(window) = app.get_webview_window(&label) {
-        let _ = window.show();
-        if is_primary {
-            let _ = window.set_focus();
-        }
+    for label in others {
+        let _ = app.emit_to(&label, "overlay:clear-selection", ());
     }
 }
 
@@ -586,26 +760,36 @@ pub(crate) fn overlay_submit(app: AppHandle, submit: OverlaySubmit) -> Result<()
     let Some(state) = app.try_state::<OverlayState>() else {
         return Err("overlay is not initialised".into());
     };
-    let (frame, labels) = {
+    let (cropped, monitor, labels) = {
         let Ok(mut inner) = state.inner.lock() else {
             return Err("overlay lock poisoned".into());
         };
         if !inner.active || inner.epoch != submit.epoch {
             return Ok(());
         }
-        inner.active = false;
-        let frame = inner.raw_frames.remove(&submit.monitor_id);
-        inner.raw_frames.clear();
-        let labels: Vec<String> = inner
-            .pool
-            .entries
-            .values()
-            .map(|e| e.label.clone())
-            .collect();
-        (frame, labels)
+        let Some(frame) = inner.raw_frames.get(&submit.monitor_id) else {
+            let labels = inner.reset_session();
+            drop(inner);
+            state.frames.clear();
+            crate::hotkey::disarm_escape(&app);
+            for label in labels {
+                let _ = app.emit_to(&label, "overlay:disarm", ());
+                if let Some(w) = app.get_webview_window(&label) {
+                    let _ = w.hide();
+                }
+            }
+            return Err("Кадр монитора уже освобождён".into());
+        };
+
+        let cropped = crop_selection(&frame.image, &submit.selection, LASSO_FILL_OPAQUE)
+            .map_err(|e| format!("Выделенная область слишком мала: {e}"))?;
+        let monitor = frame.monitor.clone();
+        let labels = inner.reset_session();
+        (cropped, monitor, labels)
     };
 
     state.frames.clear();
+    crate::hotkey::disarm_escape(&app);
     for label in labels {
         let _ = app.emit_to(&label, "overlay:disarm", ());
         if let Some(w) = app.get_webview_window(&label) {
@@ -613,20 +797,12 @@ pub(crate) fn overlay_submit(app: AppHandle, submit: OverlaySubmit) -> Result<()
         }
     }
 
-    let Some(frame) = frame else {
-        return Err("Кадр монитора уже освобождён".into());
+    let captured = crate::actions::Captured {
+        image: cropped,
+        monitor,
     };
-    let cropped = crop_selection(&frame.image, &submit.selection, LASSO_FILL_OPAQUE)
-        .map_err(|e| format!("Выделенная область слишком мала: {e}"))?;
-
-    crate::actions::dispatch(
-        &app,
-        submit.action,
-        crate::actions::Captured {
-            image: cropped,
-            monitor: frame.monitor,
-        },
-    );
+    crate::drawer::set_last_capture(&app, captured.clone());
+    crate::actions::dispatch(&app, submit.action, captured);
     Ok(())
 }
 
@@ -746,12 +922,97 @@ mod tests {
             ..Default::default()
         };
         let buttons = build_action_buttons(&settings, &reg);
-        assert_eq!(buttons.len(), 4);
+        assert_eq!(buttons.len(), 5);
         assert_eq!(buttons[0].label, "Bing");
         assert_eq!(buttons[0].shortcut.as_deref(), Some("1"));
         assert_eq!(buttons[1].label, "Яндекс");
         assert_eq!(buttons[1].shortcut.as_deref(), Some("2"));
-        assert_eq!(buttons[2].action, ActionKind::Ocr);
-        assert_eq!(buttons[3].action, ActionKind::Translate);
+        assert_eq!(buttons[2].action, ActionKind::CopyImage);
+        assert_eq!(buttons[2].shortcut.as_deref(), Some("C"));
+        assert_eq!(buttons[3].action, ActionKind::Ocr);
+        assert_eq!(buttons[4].action, ActionKind::Translate);
+    }
+
+    #[test]
+    fn mounted_handshake_delivers_pending_arm_and_ignores_stale_epoch() {
+        let mut inner = OverlayInner {
+            epoch: 3,
+            active: true,
+            ..Default::default()
+        };
+        let m = mon(r"\\.\DISPLAY1", 0, 0, 1920, 1080, 1.0);
+        inner.pending_arms.insert(
+            "overlay-DISPLAY1-1".into(),
+            OverlayArm {
+                epoch: 3,
+                monitor: m.clone(),
+                frame_url: "http://vsframe.localhost/DISPLAY1/3".into(),
+                actions: Vec::new(),
+            },
+        );
+        inner.pending_arms.insert(
+            "overlay-DISPLAY2-2".into(),
+            OverlayArm {
+                epoch: 2,
+                monitor: m,
+                frame_url: "http://vsframe.localhost/DISPLAY2/2".into(),
+                actions: Vec::new(),
+            },
+        );
+
+        let arm = inner.register_mounted("overlay-DISPLAY1-1");
+        assert_eq!(arm.map(|a| a.epoch), Some(3));
+        assert!(inner.mounted.contains("overlay-DISPLAY1-1"));
+        // Stale epoch is dropped, not delivered.
+        assert!(inner.register_mounted("overlay-DISPLAY2-2").is_none());
+    }
+
+    #[test]
+    fn focus_label_prefers_cursor_monitor_and_prevents_focus_steal() {
+        let mut plan = PoolPlan::default();
+        let layout = DisplayLayout {
+            monitors: vec![
+                mon(r"\\.\DISPLAY1", 0, 0, 1920, 1080, 1.0),
+                mon(r"\\.\DISPLAY2", 1920, 0, 2560, 1440, 1.0),
+            ],
+        };
+        plan.plan(&layout);
+        let focus = resolve_focus_label(
+            &plan.entries,
+            &layout,
+            Some(PhysicalPoint { x: 2200, y: 500 }),
+        );
+        let display2_label = plan.entries[&MonitorId(r"\\.\DISPLAY2".into())]
+            .label
+            .clone();
+        let display1_label = plan.entries[&MonitorId(r"\\.\DISPLAY1".into())]
+            .label
+            .clone();
+        assert_eq!(focus.as_deref(), Some(display2_label.as_str()));
+
+        let mut inner = OverlayInner {
+            epoch: 1,
+            active: true,
+            armed_labels: HashSet::from([display1_label.clone(), display2_label.clone()]),
+            focus_label: focus,
+            ..Default::default()
+        };
+        // Non-focused monitor becomes ready first: must NOT steal focus.
+        assert!(inner.mark_ready(1, &display1_label).is_none());
+        // Target monitor becomes ready: focuses it.
+        assert_eq!(inner.mark_ready(1, &display2_label), Some(display2_label));
+    }
+
+    #[test]
+    fn watchdog_detects_stuck_unshown_epoch() {
+        let mut inner = OverlayInner {
+            epoch: 4,
+            active: true,
+            ..Default::default()
+        };
+        assert!(inner.watchdog_timed_out(4));
+        assert!(!inner.watchdog_timed_out(3));
+        inner.shown.insert("overlay-DISPLAY1-1".into());
+        assert!(!inner.watchdog_timed_out(4));
     }
 }

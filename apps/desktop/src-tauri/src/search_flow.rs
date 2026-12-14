@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
-use vs_core::engines::EngineId;
+use vs_core::engines::{EngineId, Strategy};
 use vs_core::handoff::HandoffContext;
 use vs_core::image_prep::encode_for_upload;
 use vs_core::settings::ResultMode;
@@ -34,10 +34,11 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
-pub(crate) fn run(
+pub(crate) fn run_with_origin(
     app: &AppHandle,
     engine_id: &EngineId,
     captured: &Captured,
+    from_drawer: bool,
 ) -> Result<(), String> {
     let app_state = app.state::<crate::AppState>();
     let engine = app_state
@@ -58,13 +59,22 @@ pub(crate) fn run(
         lang,
     };
 
-    let target = if settings.result_mode == ResultMode::Browser
-        || settings.browser_only_engines.contains(engine_id)
-    {
+    let drawer_only = engine
+        .strategies
+        .iter()
+        .all(|s| matches!(s, Strategy::InjectFileInput(_)));
+
+    let target = if settings.browser_only_engines.contains(engine_id) && !drawer_only {
         Target::Browser
-    } else {
+    } else if from_drawer || settings.result_mode == ResultMode::Drawer || drawer_only {
         Target::Drawer
+    } else {
+        Target::Browser
     };
+
+    if target == Target::Drawer {
+        let _ = crate::drawer::begin_engine_loading(app, engine, &captured.monitor);
+    }
 
     let flow = app.state::<SearchFlowState>();
     let step = plan::plan(engine, target, &encoded, &ctx, &flow.server, &flow.poster)

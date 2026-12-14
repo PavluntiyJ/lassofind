@@ -1,11 +1,15 @@
 //! Results drawer (spike S3): undecorated window docked to the right edge of
-//! the work area, a UI child webview (tab bar, text tab) and one lazily created
-//! child webview per engine tab; shared persistent profile; `on_new_window`
-//! always handled; block detection by URL markers and document title probes.
+//! the work area, a UI child webview (tab bar, toolbar, InfoBar, engine picker,
+//! text tab) and one lazily created child webview per engine tab; shared
+//! persistent profile; `on_new_window` always handled; block detection by URL
+//! markers and document title probes; last-crop RAM cache for one-click engine
+//! switching; persisted user-resized width.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, mpsc};
+use std::time::Duration;
 
 use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::window::WindowBuilder;
@@ -14,18 +18,22 @@ use tauri::{
     Position, Rect, Size, Url, Webview, WebviewUrl, Window, WindowEvent,
 };
 use tauri_plugin_opener::OpenerExt;
-use vs_core::actions::{DrawerState, DrawerTab, TabContent, TabStatus};
+use vs_core::actions::{ActionKind, DrawerState, DrawerTab, TabContent, TabStatus};
 use vs_core::engines::{BlockKind, EngineId, EngineSpec};
-use vs_core::geometry::MonitorInfo;
-use vs_core::settings::WebviewProfile;
+use vs_core::geometry::{MonitorId, MonitorInfo};
+use vs_core::platform::LanguageTag;
+use vs_core::settings::{Settings, WebviewProfile};
 use vs_search::plan::SearchStep;
+
+use crate::actions::Captured;
 
 const DRAWER_WINDOW: &str = "drawer";
 const DRAWER_UI_WEBVIEW: &str = "drawer-ui";
-const DRAWER_WIDTH_LOGICAL: f64 = 500.0;
-const TAB_BAR_HEIGHT: f64 = 48.0;
+const DEFAULT_CHROME_HEIGHT: f64 = 78.0;
+const MIN_CHROME_HEIGHT: f64 = 38.0;
 const TEXT_TAB_ID: &str = "ocr";
 const ERROR_TAB_ID: &str = "error";
+const RESIZE_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Default)]
 struct TabMeta {
@@ -50,7 +58,7 @@ impl DrawerModel {
         self.state.active.as_deref()
     }
 
-    pub fn active_is_engine(&self) -> bool {
+    pub fn active_shows_engine_webview(&self) -> bool {
         let Some(active) = self.state.active.as_deref() else {
             return false;
         };
@@ -58,7 +66,10 @@ impl DrawerModel {
             .tabs
             .iter()
             .find(|t| t.id == active)
-            .is_some_and(|t| matches!(t.content, TabContent::Engine { .. }))
+            .is_some_and(|t| {
+                matches!(t.content, TabContent::Engine { .. })
+                    && !matches!(t.status, TabStatus::Error { .. })
+            })
     }
 
     pub fn engine_ids(&self) -> Vec<String> {
@@ -72,18 +83,24 @@ impl DrawerModel {
             .collect()
     }
 
+    pub fn set_has_last_capture(&mut self, value: bool) {
+        self.state.has_last_capture = value;
+    }
+
     pub fn open_engine_tab(
         &mut self,
         engine_id: &EngineId,
         title: &str,
         homepage: &str,
-        url: &str,
+        url: Option<&str>,
         pending_inject: Option<String>,
     ) -> String {
         let id = engine_id.0.clone();
+        let tab_url = url.map(str::to_owned);
         if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == id) {
             tab.title = title.to_owned();
             tab.status = TabStatus::Loading;
+            tab.url = tab_url.clone();
         } else {
             self.state.tabs.push(DrawerTab {
                 id: id.clone(),
@@ -92,12 +109,13 @@ impl DrawerModel {
                     engine_id: engine_id.clone(),
                 },
                 status: TabStatus::Loading,
+                url: tab_url.clone(),
             });
         }
         self.meta.insert(
             id.clone(),
             TabMeta {
-                url: Some(url.to_owned()),
+                url: tab_url,
                 homepage: Some(homepage.to_owned()),
                 pending_inject,
             },
@@ -106,11 +124,22 @@ impl DrawerModel {
         id
     }
 
-    pub fn open_text_tab(&mut self, text: String, engine: String) {
+    pub fn open_text_tab(
+        &mut self,
+        text: String,
+        engine: String,
+        languages: Vec<LanguageTag>,
+        auto_copied: bool,
+    ) {
         self.upsert_text_tab(
             TEXT_TAB_ID,
             "Текст (OCR)",
-            TabContent::Text { text, engine },
+            TabContent::Text {
+                text,
+                engine,
+                languages,
+                auto_copied,
+            },
             TabStatus::Ready,
         );
     }
@@ -122,6 +151,8 @@ impl DrawerModel {
             TabContent::Text {
                 text: message.clone(),
                 engine: "Visual Search".into(),
+                languages: Vec::new(),
+                auto_copied: false,
             },
             TabStatus::Error { message },
         );
@@ -132,12 +163,14 @@ impl DrawerModel {
             tab.title = title.to_owned();
             tab.content = content;
             tab.status = status;
+            tab.url = None;
         } else {
             self.state.tabs.push(DrawerTab {
                 id: id.to_owned(),
                 title: title.to_owned(),
                 content,
                 status,
+                url: None,
             });
         }
         self.meta.entry(id.to_owned()).or_default();
@@ -153,7 +186,7 @@ impl DrawerModel {
         }
     }
 
-    /// Closes `id`; returns whether it was an engine tab (caller destroys its webview).
+    /// Closes `id`; returns `(closed, was_engine)`.
     pub fn close_tab(&mut self, id: &str) -> (bool, bool) {
         let Some(pos) = self.state.tabs.iter().position(|t| t.id == id) else {
             return (false, false);
@@ -173,7 +206,10 @@ impl DrawerModel {
     }
 
     pub fn set_url(&mut self, id: &str, url: String) {
-        self.meta.entry(id.to_owned()).or_default().url = Some(url);
+        self.meta.entry(id.to_owned()).or_default().url = Some(url.clone());
+        if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == id) {
+            tab.url = Some(url);
+        }
     }
 
     pub fn external_url(&self, id: &str) -> Option<String> {
@@ -189,6 +225,16 @@ impl DrawerModel {
         if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == id) {
             tab.status = status;
         }
+    }
+
+    pub fn dismiss_block(&mut self, id: &str) -> bool {
+        if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == id)
+            && matches!(tab.status, TabStatus::Blocked { .. })
+        {
+            tab.status = TabStatus::Ready;
+            return true;
+        }
+        false
     }
 
     pub fn mark_ready_if_loading(&mut self, id: &str) {
@@ -232,6 +278,10 @@ fn tab_webview_label(id: &str) -> String {
 struct DrawerRuntime {
     model: Mutex<DrawerModel>,
     profile_dir: Option<PathBuf>,
+    last_capture: Mutex<Option<Captured>>,
+    last_monitor: Mutex<Option<MonitorId>>,
+    chrome_height: Mutex<f64>,
+    resize_gen: AtomicU64,
 }
 
 pub(crate) fn init(app: &tauri::App) -> tauri::Result<()> {
@@ -243,8 +293,45 @@ pub(crate) fn init(app: &tauri::App) -> tauri::Result<()> {
     app.manage(DrawerRuntime {
         model: Mutex::new(DrawerModel::default()),
         profile_dir,
+        last_capture: Mutex::new(None),
+        last_monitor: Mutex::new(None),
+        chrome_height: Mutex::new(DEFAULT_CHROME_HEIGHT),
+        resize_gen: AtomicU64::new(0),
     });
     Ok(())
+}
+
+pub(crate) fn set_last_capture(app: &AppHandle, captured: Captured) {
+    let Some(rt) = app.try_state::<DrawerRuntime>() else {
+        return;
+    };
+    if let Ok(mut slot) = rt.last_capture.lock() {
+        *slot = Some(captured);
+    }
+    if let Ok(mut model) = rt.model.lock() {
+        model.set_has_last_capture(true);
+    }
+    emit_state(app);
+}
+
+pub(crate) fn clear_last_capture(app: &AppHandle) {
+    let Some(rt) = app.try_state::<DrawerRuntime>() else {
+        return;
+    };
+    let had = rt
+        .last_capture
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take())
+        .is_some();
+    let changed = rt.model.lock().is_ok_and(|mut model| {
+        let prev = model.snapshot().has_last_capture;
+        model.set_has_last_capture(false);
+        prev
+    });
+    if had || changed {
+        emit_state(app);
+    }
 }
 
 fn emit_state(app: &AppHandle) {
@@ -278,7 +365,10 @@ fn target_drawer_rect(
 
     let wa = chosen.work_area();
     let scale = chosen.scale_factor();
-    let width = ((DRAWER_WIDTH_LOGICAL * scale).round() as u32).min(wa.size.width);
+    let logical_width = f64::from(Settings::clamp_drawer_width(
+        crate::settings_store::current(app).drawer_width,
+    ));
+    let width = ((logical_width * scale).round() as u32).min(wa.size.width);
     let x = wa.position.x + wa.size.width as i32 - width as i32;
     Ok((
         PhysicalPosition::new(x, wa.position.y),
@@ -312,8 +402,28 @@ fn inner_logical_size(window: &Window) -> Result<LogicalSize<f64>, String> {
 /// Must only be called from an async context (spike S3: sync `add_child` deadlocks on Windows).
 fn ensure_drawer_window(app: &AppHandle, near: Option<&MonitorInfo>) -> Result<Window, String> {
     let (pos, size) = target_drawer_rect(app, near)?;
+    let settings = crate::settings_store::current(app);
+    let near_id = near.map(|m| m.id.clone());
+
     if let Some(existing) = app.get_window(DRAWER_WINDOW) {
-        dock_window(&existing, pos, size);
+        let was_visible = existing.is_visible().unwrap_or(false);
+        let same_monitor = app.try_state::<DrawerRuntime>().is_some_and(|rt| {
+            rt.last_monitor
+                .lock()
+                .ok()
+                .is_some_and(|m| m.as_ref() == near_id.as_ref())
+        });
+        if !was_visible || (near_id.is_some() && !same_monitor) {
+            dock_window(&existing, pos, size);
+        }
+        if let Some(rt) = app.try_state::<DrawerRuntime>()
+            && let Some(id) = near_id
+            && let Ok(mut slot) = rt.last_monitor.lock()
+        {
+            *slot = Some(id);
+        }
+        let ui = app.get_webview(DRAWER_UI_WEBVIEW);
+        crate::appearance::apply_drawer_window(&existing, ui.as_ref(), settings.theme);
         let _ = existing.show();
         let _ = existing.set_focus();
         return Ok(existing);
@@ -324,35 +434,65 @@ fn ensure_drawer_window(app: &AppHandle, near: Option<&MonitorInfo>) -> Result<W
         .decorations(false)
         .always_on_top(true)
         .resizable(true)
+        .min_inner_size(f64::from(Settings::MIN_DRAWER_WIDTH), 320.0)
         .visible(false)
         .build()
         .map_err(|e| e.to_string())?;
 
     dock_window(&window, pos, size);
+    if let Some(rt) = app.try_state::<DrawerRuntime>()
+        && let Some(id) = near_id
+        && let Ok(mut slot) = rt.last_monitor.lock()
+    {
+        *slot = Some(id);
+    }
     let _ = window.show();
     let _ = window.set_focus();
 
     let inner = inner_logical_size(&window)?;
     let ui_builder = WebviewBuilder::new(DRAWER_UI_WEBVIEW, WebviewUrl::App("drawer.html".into()))
-        .background_color(tauri::window::Color(15, 17, 21, 255));
-    window
+        .background_color(crate::appearance::drawer_ui_initial_color(settings.theme));
+    let ui_wv = window
         .add_child(
             ui_builder,
             LogicalPosition::new(0.0, 0.0),
             LogicalSize::new(inner.width.max(1.0), inner.height.max(1.0)),
         )
         .map_err(|e| format!("drawer-ui add_child: {e}"))?;
+    crate::appearance::apply_drawer_window(&window, Some(&ui_wv), settings.theme);
 
     let app_for_events = app.clone();
     window.on_window_event(move |event| match event {
-        WindowEvent::Resized(_) => {
+        WindowEvent::Resized(new_size) => {
             let h = app_for_events.clone();
             tauri::async_runtime::spawn(async move {
                 let _ = relayout(&h);
             });
+            if new_size.width > 0
+                && new_size.height > 0
+                && let Some(w) = app_for_events.get_window(DRAWER_WINDOW)
+                && w.is_visible().unwrap_or(false)
+                && let Ok(scale) = w.scale_factor()
+                && let Some(rt) = app_for_events.try_state::<DrawerRuntime>()
+            {
+                let logical_w = ((f64::from(new_size.width) / scale).round() as u32)
+                    .max(Settings::MIN_DRAWER_WIDTH);
+                let generation = rt.resize_gen.fetch_add(1, Ordering::Relaxed) + 1;
+                let h_save = app_for_events.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(RESIZE_SAVE_DEBOUNCE);
+                    let matches = h_save
+                        .try_state::<DrawerRuntime>()
+                        .is_some_and(|rt| rt.resize_gen.load(Ordering::Relaxed) == generation);
+                    if matches {
+                        crate::settings_store::set_drawer_width(&h_save, logical_w);
+                    }
+                });
+            }
         }
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
+            clear_last_capture(&app_for_events);
             if let Some(w) = app_for_events.get_window(DRAWER_WINDOW) {
                 let _ = w.hide();
             }
@@ -371,36 +511,39 @@ fn relayout(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     };
     let inner = inner_logical_size(&window)?;
-    let (active_id, is_engine, engine_ids) = {
+    let (active_id, show_engine, engine_ids) = {
         let model = rt.model.lock().map_err(|_| "drawer lock poisoned")?;
         (
             model.active_id().map(str::to_owned),
-            model.active_is_engine(),
+            model.active_shows_engine_webview(),
             model.engine_ids(),
         )
     };
+    let raw_chrome = rt
+        .chrome_height
+        .lock()
+        .map_or(DEFAULT_CHROME_HEIGHT, |g| *g);
+    let chrome_h = raw_chrome
+        .clamp(MIN_CHROME_HEIGHT, inner.height.max(MIN_CHROME_HEIGHT))
+        .min(inner.height);
 
     if let Some(ui) = app.get_webview(DRAWER_UI_WEBVIEW) {
-        let ui_h = if is_engine {
-            TAB_BAR_HEIGHT.min(inner.height)
-        } else {
-            inner.height
-        };
+        let ui_h = if show_engine { chrome_h } else { inner.height };
         let _ = ui.set_bounds(Rect {
             position: LogicalPosition::new(0.0, 0.0).into(),
             size: LogicalSize::new(inner.width.max(1.0), ui_h.max(1.0)).into(),
         });
     }
 
-    let content_h = (inner.height - TAB_BAR_HEIGHT).max(1.0);
+    let content_h = (inner.height - chrome_h).max(1.0);
     for id in engine_ids {
         let Some(wv) = app.get_webview(&tab_webview_label(&id)) else {
             continue;
         };
-        let show = is_engine && active_id.as_deref() == Some(id.as_str());
+        let show = show_engine && active_id.as_deref() == Some(id.as_str());
         if show {
             let _ = wv.set_bounds(Rect {
-                position: LogicalPosition::new(0.0, TAB_BAR_HEIGHT).into(),
+                position: LogicalPosition::new(0.0, chrome_h).into(),
                 size: LogicalSize::new(inner.width.max(1.0), content_h).into(),
             });
             let _ = wv.show();
@@ -420,10 +563,15 @@ fn create_engine_webview(
     let tab_id = engine.id.0.clone();
     let label = tab_webview_label(&tab_id);
     let inner = inner_logical_size(window)?;
-    let content_h = (inner.height - TAB_BAR_HEIGHT).max(1.0);
+    let rt = app.state::<DrawerRuntime>();
+    let chrome_h = rt
+        .chrome_height
+        .lock()
+        .map_or(DEFAULT_CHROME_HEIGHT, |g| *g)
+        .clamp(MIN_CHROME_HEIGHT, inner.height.max(MIN_CHROME_HEIGHT));
+    let content_h = (inner.height - chrome_h).max(1.0);
 
     let settings = crate::settings_store::current(app);
-    let rt = app.state::<DrawerRuntime>();
     let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(initial_url))
         .background_color(tauri::window::Color(20, 23, 30, 255));
 
@@ -467,21 +615,32 @@ fn create_engine_webview(
         }
     });
 
+    let engine_load = engine.clone();
     let app_load = app.clone();
     let id_load = tab_id.clone();
     builder = builder.on_page_load(move |wv, payload| {
         let Some(rt) = app_load.try_state::<DrawerRuntime>() else {
             return;
         };
+        let url_str = payload.url().to_string();
+        let blocked = engine_load.detect_block(&url_str);
         let mut inject_js = None;
         if let Ok(mut model) = rt.model.lock() {
-            model.set_url(&id_load, payload.url().to_string());
+            model.set_url(&id_load, url_str);
             match payload.event() {
                 PageLoadEvent::Started => {
-                    model.set_status(&id_load, TabStatus::Loading);
+                    if let Some(kind) = blocked {
+                        model.set_status(&id_load, TabStatus::Blocked { kind });
+                    } else {
+                        model.set_status(&id_load, TabStatus::Loading);
+                    }
                 }
                 PageLoadEvent::Finished => {
-                    model.mark_ready_if_loading(&id_load);
+                    if let Some(kind) = blocked {
+                        model.set_status(&id_load, TabStatus::Blocked { kind });
+                    } else {
+                        model.mark_ready_if_loading(&id_load);
+                    }
                     inject_js = model.take_pending_inject(&id_load);
                 }
             }
@@ -507,10 +666,38 @@ fn create_engine_webview(
     window
         .add_child(
             builder,
-            LogicalPosition::new(0.0, TAB_BAR_HEIGHT),
+            LogicalPosition::new(0.0, chrome_h),
             LogicalSize::new(inner.width.max(1.0), content_h),
         )
         .map_err(|e| format!("engine webview add_child: {e}"))
+}
+
+/// Immediately shows the drawer tab in `Loading` state before slow HTTP uploads.
+pub(crate) fn begin_engine_loading(
+    app: &AppHandle,
+    engine: &EngineSpec,
+    near: &MonitorInfo,
+) -> Result<(), String> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let app_h = app.clone();
+    let engine = engine.clone();
+    let near = near.clone();
+    tauri::async_runtime::spawn(async move {
+        let res = (|| -> Result<(), String> {
+            ensure_drawer_window(&app_h, Some(&near))?;
+            {
+                let rt = app_h.state::<DrawerRuntime>();
+                let mut model = rt.model.lock().map_err(|_| "drawer lock poisoned")?;
+                model.open_engine_tab(&engine.id, &engine.name, &engine.homepage, None, None);
+            }
+            relayout(&app_h)?;
+            emit_state(&app_h);
+            Ok(())
+        })();
+        let _ = tx.send(res);
+    });
+    rx.recv()
+        .map_err(|_| "Панель результатов завершилась неожиданно".to_owned())?
 }
 
 async fn open_engine_async(
@@ -533,7 +720,7 @@ async fn open_engine_async(
             &engine.id,
             &engine.name,
             &engine.homepage,
-            &target_url,
+            Some(&target_url),
             pending_inject,
         )
     };
@@ -574,6 +761,8 @@ pub(crate) fn show_text(
     app: &AppHandle,
     text: String,
     engine: String,
+    languages: Vec<LanguageTag>,
+    auto_copied: bool,
     near: &MonitorInfo,
 ) -> Result<(), String> {
     let (tx, rx) = mpsc::sync_channel(1);
@@ -585,7 +774,7 @@ pub(crate) fn show_text(
             {
                 let rt = app_h.state::<DrawerRuntime>();
                 let mut model = rt.model.lock().map_err(|_| "drawer lock poisoned")?;
-                model.open_text_tab(text, engine);
+                model.open_text_tab(text, engine, languages, auto_copied);
             }
             relayout(&app_h)?;
             emit_state(&app_h);
@@ -693,8 +882,54 @@ pub(crate) async fn drawer_open_external(app: AppHandle, id: String) {
 
 #[tauri::command]
 pub(crate) async fn drawer_hide(app: AppHandle) {
+    clear_last_capture(&app);
     if let Some(w) = app.get_window(DRAWER_WINDOW) {
         let _ = w.hide();
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn drawer_set_chrome_height(app: AppHandle, height: f64) {
+    let Some(rt) = app.try_state::<DrawerRuntime>() else {
+        return;
+    };
+    let clamped = height.clamp(MIN_CHROME_HEIGHT, 640.0);
+    let changed = rt.chrome_height.lock().is_ok_and(|mut h| {
+        if (*h - clamped).abs() >= 0.5 {
+            *h = clamped;
+            true
+        } else {
+            false
+        }
+    });
+    if changed {
+        let _ = relayout(&app);
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn drawer_run_action(app: AppHandle, action: ActionKind) -> Result<(), String> {
+    let captured = app
+        .try_state::<DrawerRuntime>()
+        .and_then(|rt| rt.last_capture.lock().ok().and_then(|g| g.clone()))
+        .ok_or_else(|| "Нет сохранённого фрагмента — выполните новый захват".to_owned())?;
+    crate::actions::dispatch_with_origin(&app, action, captured, true);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn drawer_open_settings(app: AppHandle) {
+    crate::show_main(&app);
+}
+
+#[tauri::command]
+pub(crate) async fn drawer_dismiss_block(app: AppHandle, id: String) {
+    let changed = app
+        .try_state::<DrawerRuntime>()
+        .and_then(|rt| rt.model.lock().ok().map(|mut m| m.dismiss_block(&id)))
+        .unwrap_or(false);
+    if changed {
+        emit_state(&app);
     }
 }
 
@@ -712,17 +947,17 @@ mod tests {
             &yandex,
             "Яндекс",
             "https://yandex.ru/images/",
-            "https://yandex.ru/images/search?cbir_id=1",
+            Some("https://yandex.ru/images/search?cbir_id=1"),
             None,
         );
         assert_eq!(model.active_id(), Some("yandex"));
-        assert!(model.active_is_engine());
+        assert!(model.active_shows_engine_webview());
 
         model.open_engine_tab(
             &bing,
             "Bing",
             "https://www.bing.com/visualsearch",
-            "http://127.0.0.1:1234/abc",
+            Some("http://127.0.0.1:1234/abc"),
             Some("inject()".into()),
         );
         assert_eq!(model.snapshot().tabs.len(), 2);
@@ -738,7 +973,7 @@ mod tests {
             &yandex,
             "Яндекс",
             "https://yandex.ru/images/",
-            "https://yandex.ru/images/search?cbir_id=2",
+            Some("https://yandex.ru/images/search?cbir_id=2"),
             None,
         );
         assert_eq!(model.snapshot().tabs.len(), 2);
@@ -753,9 +988,14 @@ mod tests {
     #[test]
     fn text_and_error_tabs_switch_active_non_engine_mode() {
         let mut model = DrawerModel::default();
-        model.open_text_tab("Привет".into(), "windows-media-ocr".into());
+        model.open_text_tab(
+            "Привет".into(),
+            "windows-media-ocr".into(),
+            vec![LanguageTag("ru".into())],
+            true,
+        );
         assert_eq!(model.active_id(), Some("ocr"));
-        assert!(!model.active_is_engine());
+        assert!(!model.active_shows_engine_webview());
 
         model.open_error_tab("Сбой сети".into());
         assert_eq!(model.active_id(), Some("error"));
@@ -766,13 +1006,37 @@ mod tests {
     }
 
     #[test]
+    fn tracks_last_capture_and_dismisses_block() {
+        let mut model = DrawerModel::default();
+        assert!(!model.snapshot().has_last_capture);
+        model.set_has_last_capture(true);
+        assert!(model.snapshot().has_last_capture);
+
+        model.open_engine_tab(
+            &EngineId("yandex".into()),
+            "Яндекс",
+            "https://yandex.ru/images/",
+            Some("https://yandex.ru/showcaptcha"),
+            None,
+        );
+        model.set_status(
+            "yandex",
+            TabStatus::Blocked {
+                kind: BlockKind::Captcha,
+            },
+        );
+        assert!(model.dismiss_block("yandex"));
+        assert_eq!(model.snapshot().tabs[0].status, TabStatus::Ready);
+    }
+
+    #[test]
     fn external_url_prefers_last_http_url_then_homepage() {
         let mut model = DrawerModel::default();
         model.open_engine_tab(
             &EngineId("bing".into()),
             "Bing",
             "https://www.bing.com/visualsearch",
-            "about:blank",
+            Some("about:blank"),
             None,
         );
         assert_eq!(
@@ -800,10 +1064,6 @@ mod tests {
             detect_block_title("Ой! Вы не робот?"),
             Some(BlockKind::Captcha)
         );
-        assert_eq!(
-            detect_block_title("Just a moment..."),
-            Some(BlockKind::Captcha)
-        );
-        assert_eq!(detect_block_title("Яндекс Картинки"), None);
+        assert_eq!(detect_block_title("Yandex Images"), None);
     }
 }

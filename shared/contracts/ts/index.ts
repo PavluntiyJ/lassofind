@@ -37,6 +37,7 @@ export type * from "./Strategy";
 export type * from "./StrategyKind";
 export type * from "./TabContent";
 export type * from "./TabStatus";
+export type * from "./ThemePreference";
 export type * from "./TranslateAction";
 export type * from "./TranslateProvider";
 export type * from "./UrlSearch";

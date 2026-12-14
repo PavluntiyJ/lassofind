@@ -29,6 +29,17 @@ pub enum WebviewProfile {
     Ephemeral,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePreference {
+    /// Follow the operating system dark/light theme.
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", default)]
@@ -37,6 +48,10 @@ pub struct Settings {
     /// Accelerator string, e.g. `Alt+S`.
     pub hotkey: String,
     pub result_mode: ResultMode,
+    /// Visual theme preference (system / dark / light).
+    pub theme: ThemePreference,
+    /// Remembered logical width of the results drawer in pixels.
+    pub drawer_width: u32,
     /// Engines in display order; ids missing from the registry are ignored.
     pub engine_order: Vec<EngineId>,
     pub disabled_engines: Vec<EngineId>,
@@ -55,6 +70,14 @@ pub struct Settings {
 
 impl Settings {
     pub const SCHEMA_VERSION: u32 = 1;
+    pub const DEFAULT_DRAWER_WIDTH: u32 = 500;
+    pub const MIN_DRAWER_WIDTH: u32 = 340;
+    pub const MAX_DRAWER_WIDTH: u32 = 1400;
+
+    /// Clamps `width` to the supported drawer width range.
+    pub fn clamp_drawer_width(width: u32) -> u32 {
+        width.clamp(Self::MIN_DRAWER_WIDTH, Self::MAX_DRAWER_WIDTH)
+    }
 }
 
 impl Default for Settings {
@@ -64,6 +87,8 @@ impl Default for Settings {
             schema_version: Self::SCHEMA_VERSION,
             hotkey: "Alt+S".to_owned(),
             result_mode: ResultMode::default(),
+            theme: ThemePreference::default(),
+            drawer_width: Self::DEFAULT_DRAWER_WIDTH,
             engine_order: ids(&["yandex", "google_lens", "bing", "saucenao", "tineye"]),
             disabled_engines: ids(&["saucenao", "tineye"]),
             translate_provider: TranslateProvider::default(),
@@ -86,6 +111,8 @@ mod tests {
     fn defaults_are_consistent() {
         let s = Settings::default();
         assert!(s.hotkey.parse::<Accelerator>().is_ok());
+        assert_eq!(s.theme, ThemePreference::System);
+        assert_eq!(s.drawer_width, Settings::DEFAULT_DRAWER_WIDTH);
         let reg = crate::engines::EngineRegistry::bundled().unwrap();
         for id in s
             .engine_order
@@ -103,5 +130,23 @@ mod tests {
             serde_json::from_str(r#"{"hotkey":"Ctrl+Alt+F","futureField":1}"#).unwrap();
         assert_eq!(s.hotkey, "Ctrl+Alt+F");
         assert_eq!(s.result_mode, ResultMode::Browser);
+        assert_eq!(s.theme, ThemePreference::System);
+        assert_eq!(s.drawer_width, 500);
+    }
+
+    #[test]
+    fn theme_and_drawer_width_roundtrip() {
+        let s: Settings = serde_json::from_str(r#"{"theme":"light","drawerWidth":640}"#).unwrap();
+        assert_eq!(s.theme, ThemePreference::Light);
+        assert_eq!(s.drawer_width, 640);
+        assert_eq!(
+            Settings::clamp_drawer_width(100),
+            Settings::MIN_DRAWER_WIDTH
+        );
+        assert_eq!(
+            Settings::clamp_drawer_width(2500),
+            Settings::MAX_DRAWER_WIDTH
+        );
+        assert_eq!(Settings::clamp_drawer_width(620), 620);
     }
 }

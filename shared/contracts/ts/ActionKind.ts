@@ -4,4 +4,4 @@ import type { EngineId } from "./EngineId";
 /**
  * What the user asked to do with the selected region.
  */
-export type ActionKind = { "kind": "search", engineId: EngineId, } | { "kind": "ocr" } | { "kind": "translate" };
+export type ActionKind = { "kind": "search", engineId: EngineId, } | { "kind": "copy_image" } | { "kind": "ocr" } | { "kind": "translate" };

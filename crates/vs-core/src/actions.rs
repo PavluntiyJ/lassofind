@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engines::{BlockKind, EngineId};
 use crate::geometry::{MonitorId, MonitorInfo, Selection};
+use crate::platform::LanguageTag;
 
 /// What the user asked to do with the selected region.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,6 +17,8 @@ pub enum ActionKind {
         #[serde(rename = "engineId")]
         engine_id: EngineId,
     },
+    /// Copy the cropped image directly to the clipboard.
+    CopyImage,
     /// Recognise text and show it (copied to the clipboard when enabled).
     Ocr,
     /// Recognise text, then open it in the translator.
@@ -88,7 +91,14 @@ pub enum TabContent {
         engine_id: EngineId,
     },
     /// Recognised text, rendered by the drawer UI itself.
-    Text { text: String, engine: String },
+    Text {
+        text: String,
+        engine: String,
+        #[serde(default)]
+        languages: Vec<LanguageTag>,
+        #[serde(default, rename = "autoCopied")]
+        auto_copied: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +109,8 @@ pub struct DrawerTab {
     pub title: String,
     pub content: TabContent,
     pub status: TabStatus,
+    #[serde(default)]
+    pub url: Option<String>,
 }
 
 /// Emitted to the drawer UI as `drawer:state` after every change.
@@ -108,6 +120,8 @@ pub struct DrawerTab {
 pub struct DrawerState {
     pub tabs: Vec<DrawerTab>,
     pub active: Option<String>,
+    #[serde(default)]
+    pub has_last_capture: bool,
 }
 
 #[cfg(test)]
@@ -125,5 +139,13 @@ mod tests {
         );
         let ocr: ActionKind = serde_json::from_str(r#"{"kind":"ocr"}"#).unwrap();
         assert_eq!(ocr, ActionKind::Ocr);
+        let copy: ActionKind = serde_json::from_str(r#"{"kind":"copy_image"}"#).unwrap();
+        assert_eq!(copy, ActionKind::CopyImage);
+    }
+
+    #[test]
+    fn drawer_state_defaults_backwards_compatible() {
+        let s: DrawerState = serde_json::from_str(r#"{"tabs":[],"active":null}"#).unwrap();
+        assert!(!s.has_last_capture);
     }
 }

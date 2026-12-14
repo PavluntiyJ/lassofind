@@ -4,10 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
 use vs_core::platform::Accelerator;
-use vs_core::settings::Settings;
+use vs_core::settings::{ResultMode, Settings};
 
 struct SettingsState {
     path: PathBuf,
@@ -19,13 +19,15 @@ pub(crate) fn load_from(path: &Path) -> Settings {
     let Ok(raw) = fs::read_to_string(path) else {
         return Settings::default();
     };
-    serde_json::from_str(&raw).unwrap_or_else(|e| {
+    let mut loaded: Settings = serde_json::from_str(&raw).unwrap_or_else(|e| {
         eprintln!(
             "visual-search: invalid settings in {}, using defaults: {e}",
             path.display()
         );
         Settings::default()
-    })
+    });
+    loaded.drawer_width = Settings::clamp_drawer_width(loaded.drawer_width);
+    loaded
 }
 
 /// Atomically writes `settings` to `path` via a sibling temp file.
@@ -69,6 +71,19 @@ pub(crate) fn current(app: &AppHandle) -> Settings {
         .unwrap_or_default()
 }
 
+fn set_autostart(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    let autolaunch = app.autolaunch();
+    if enabled {
+        autolaunch
+            .enable()
+            .map_err(|e| format!("Не удалось включить автозапуск: {e}"))
+    } else {
+        autolaunch
+            .disable()
+            .map_err(|e| format!("Не удалось отключить автозапуск: {e}"))
+    }
+}
+
 #[tauri::command]
 pub(crate) fn get_settings(app: AppHandle) -> Settings {
     current(&app)
@@ -81,31 +96,78 @@ pub(crate) fn set_settings(app: AppHandle, mut settings: Settings) -> Result<Set
         .parse()
         .map_err(|e| format!("Некорректное сочетание клавиш `{}`: {e}", settings.hotkey))?;
     settings.hotkey = accel.to_string();
+    settings.drawer_width = Settings::clamp_drawer_width(settings.drawer_width);
 
     let prev = current(&app);
-    if settings.hotkey != prev.hotkey {
+    let hotkey_changed = settings.hotkey != prev.hotkey;
+    if hotkey_changed {
         settings.hotkey = crate::hotkey::rebind(&app, &settings.hotkey)?;
     }
 
-    if settings.launch_at_login != prev.launch_at_login {
-        let autolaunch = app.autolaunch();
-        if settings.launch_at_login {
-            autolaunch
-                .enable()
-                .map_err(|e| format!("Не удалось включить автозапуск: {e}"))?;
-        } else {
-            autolaunch
-                .disable()
-                .map_err(|e| format!("Не удалось отключить автозапуск: {e}"))?;
+    let autostart_changed = settings.launch_at_login != prev.launch_at_login;
+    if autostart_changed && let Err(err) = set_autostart(&app, settings.launch_at_login) {
+        if hotkey_changed {
+            let _ = crate::hotkey::rebind(&app, &prev.hotkey);
         }
+        return Err(err);
     }
 
     let state = app.state::<SettingsState>();
-    save_to(&state.path, &settings)?;
+    if let Err(err) = save_to(&state.path, &settings) {
+        if autostart_changed {
+            let _ = set_autostart(&app, prev.launch_at_login);
+        }
+        if hotkey_changed {
+            let _ = crate::hotkey::rebind(&app, &prev.hotkey);
+        }
+        return Err(err);
+    }
+
     if let Ok(mut guard) = state.settings.lock() {
         *guard = settings.clone();
     }
+    crate::tray::refresh(&app);
+    crate::appearance::apply_settings(&app, &settings);
+    let _ = app.emit("settings:changed", &settings);
     Ok(settings)
+}
+
+pub(crate) fn set_result_mode(app: &AppHandle, mode: ResultMode) {
+    let Some(state) = app.try_state::<SettingsState>() else {
+        return;
+    };
+    let updated = {
+        let Ok(mut guard) = state.settings.lock() else {
+            return;
+        };
+        if guard.result_mode == mode {
+            return;
+        }
+        guard.result_mode = mode;
+        guard.clone()
+    };
+    let _ = save_to(&state.path, &updated);
+    crate::tray::refresh(app);
+    let _ = app.emit("settings:changed", &updated);
+}
+
+pub(crate) fn set_drawer_width(app: &AppHandle, width: u32) {
+    let Some(state) = app.try_state::<SettingsState>() else {
+        return;
+    };
+    let clamped = Settings::clamp_drawer_width(width);
+    let updated = {
+        let Ok(mut guard) = state.settings.lock() else {
+            return;
+        };
+        if guard.drawer_width == clamped {
+            return;
+        }
+        guard.drawer_width = clamped;
+        guard.clone()
+    };
+    let _ = save_to(&state.path, &updated);
+    let _ = app.emit("settings:changed", &updated);
 }
 
 #[cfg(test)]
@@ -140,6 +202,7 @@ mod tests {
         let mut s = Settings {
             hotkey: "Ctrl+Shift+S".into(),
             result_mode: ResultMode::Drawer,
+            drawer_width: 620,
             copy_ocr_text: false,
             ..Default::default()
         };

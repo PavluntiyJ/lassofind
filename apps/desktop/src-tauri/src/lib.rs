@@ -3,23 +3,27 @@
 //!
 //! | Module           | Owns                                                        |
 //! |------------------|-------------------------------------------------------------|
-//! | `tray`           | tray icon and menu                                          |
-//! | `hotkey`         | global shortcut registration and rebinding                  |
+//! | `appearance`     | native theme sync, Win11 Mica/Acrylic backdrops & fallbacks |
+//! | `tray`           | tray icon, live hotkey tooltip, and result-mode menu        |
+//! | `hotkey`         | global shortcut registration, rebinding, pause/resume       |
 //! | `display`        | display-change watcher → `overlay::reconcile`               |
 //! | `settings_store` | settings file, `get_settings` / `set_settings`, autostart   |
 //! | `overlay`        | overlay window pool, capture, frame protocol, selection     |
-//! | `actions`        | routes an overlay choice to search or OCR                   |
+//! | `actions`        | routes an overlay/drawer choice to search, clipboard, OCR   |
 //! | `search_flow`    | engine search through `vs-search`, browser or drawer        |
-//! | `ocr_flow`       | OCR, clipboard, translate                                   |
-//! | `drawer`         | results drawer window, tabs, child webviews                 |
+//! | `ocr_flow`       | OCR, clipboard, translate, OS language settings             |
+//! | `drawer`         | results drawer window, tabs, child webviews, last crop RAM  |
+
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, WindowEvent};
 use vs_core::engines::{EngineRegistry, EngineSpec};
-use vs_core::platform::{CaptureCapabilities, HotkeySupport};
+use vs_core::platform::{CaptureCapabilities, HotkeySupport, LanguageTag};
 use vs_platform::session::{self, SessionKind};
 
 mod actions;
+mod appearance;
 mod display;
 mod drawer;
 mod hotkey;
@@ -45,26 +49,60 @@ pub(crate) struct AppState {
 #[serde(rename_all = "camelCase")]
 struct AppStatus {
     version: String,
+    platform: String,
     session: String,
     capture: CaptureCapabilities,
     hotkey: HotkeySupport,
     hotkey_error: Option<String>,
     ocr_engines: Vec<String>,
+    ocr_languages: Vec<LanguageTag>,
+    accent_hex: Option<String>,
+    accent_light_hex: Option<String>,
+    supports_mica: bool,
 }
 
 #[tauri::command]
-fn app_status(app: AppHandle, state: tauri::State<'_, AppState>) -> AppStatus {
-    AppStatus {
-        version: app.package_info().version.to_string(),
-        session: format!("{:?}", state.session),
-        capture: vs_platform::default_capturer().capabilities(),
-        hotkey: hotkey::support(state.session),
-        hotkey_error: hotkey::last_error(&app),
-        ocr_engines: vs_platform::available_ocr_engines()
+async fn app_status(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<AppStatus, String> {
+    let version = app.package_info().version.to_string();
+    let session = format!("{:?}", state.session);
+    let hotkey = hotkey::support(state.session);
+    let hotkey_error = hotkey::last_error(&app);
+    let supports_mica = appearance::supports_mica();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let capture = vs_platform::default_capturer().capabilities();
+        let ocr_engines = vs_platform::available_ocr_engines()
             .iter()
             .map(|e| e.name().to_owned())
-            .collect(),
-    }
+            .collect();
+        let ocr_languages = vs_platform::available_ocr_languages();
+        let accent = vs_platform::theme::system_accent();
+        AppStatus {
+            version,
+            platform: std::env::consts::OS.to_owned(),
+            session,
+            capture,
+            hotkey,
+            hotkey_error,
+            ocr_engines,
+            ocr_languages,
+            accent_hex: accent.map(|a| a.accent_hex()),
+            accent_light_hex: accent.map(|a| a.accent_light_hex()),
+            supports_mica,
+        }
+    })
+    .await
+    .map_err(|e| format!("Не удалось получить статус приложения: {e}"))
+}
+
+#[tauri::command]
+async fn available_ocr_languages() -> Vec<LanguageTag> {
+    tauri::async_runtime::spawn_blocking(vs_platform::available_ocr_languages)
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -74,6 +112,18 @@ fn list_engines(state: tauri::State<'_, AppState>) -> Vec<EngineSpec> {
 
 #[tauri::command]
 fn trigger_capture(app: AppHandle) {
+    if let Some(main) = app.get_webview_window("main")
+        && main.is_visible().unwrap_or(false)
+    {
+        let _ = main.hide();
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            // Let DWM finish hiding the Settings window before capturing the screen.
+            std::thread::sleep(Duration::from_millis(120));
+            request_capture(&handle);
+        });
+        return;
+    }
     request_capture(&app);
 }
 
@@ -84,6 +134,8 @@ pub(crate) fn request_capture(app: &AppHandle) {
 
 pub(crate) fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        let settings = settings_store::current(app);
+        appearance::apply_main_window(&window, settings.theme);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -131,6 +183,10 @@ pub fn run() {
             display::init(app)?;
 
             let handle = app.handle().clone();
+            if let Some(main) = handle.get_webview_window("main") {
+                let settings = settings_store::current(&handle);
+                appearance::apply_main_window(&main, settings.theme);
+            }
             let args: Vec<String> = std::env::args().collect();
             if args.iter().any(|a| a == CAPTURE_ARG) {
                 request_capture(&handle);
@@ -140,21 +196,34 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Tray app: closing the settings window only hides it.
-            if let WindowEvent::CloseRequested { api, .. } = event
-                && window.label() == "main"
-            {
-                api.prevent_close();
-                let _ = window.hide();
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                // Tray app: closing the settings window only hides it.
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    hotkey::resume(window.app_handle());
+                    let _ = window.hide();
+                }
+                WindowEvent::Focused(false) => {
+                    hotkey::resume(window.app_handle());
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
             app_status,
+            available_ocr_languages,
             list_engines,
             trigger_capture,
             settings_store::get_settings,
             settings_store::set_settings,
+            hotkey::hotkey_pause,
+            hotkey::hotkey_resume,
+            overlay::overlay_mounted,
             overlay::overlay_ready,
+            overlay::overlay_active_selection,
             overlay::overlay_submit,
             overlay::overlay_cancel,
             drawer::drawer_get_state,
@@ -163,8 +232,14 @@ pub fn run() {
             drawer::drawer_nav,
             drawer::drawer_open_external,
             drawer::drawer_hide,
+            drawer::drawer_set_chrome_height,
+            drawer::drawer_run_action,
+            drawer::drawer_open_settings,
+            drawer::drawer_dismiss_block,
             ocr_flow::ocr_copy,
             ocr_flow::ocr_translate,
+            ocr_flow::copy_text,
+            ocr_flow::open_language_settings,
         ])
         .run(tauri::generate_context!());
 

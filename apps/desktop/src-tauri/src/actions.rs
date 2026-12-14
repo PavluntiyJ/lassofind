@@ -1,7 +1,8 @@
-//! Routes the overlay's choice to the right flow, off the UI thread.
+//! Routes the overlay's or drawer's choice to the right flow, off the UI thread.
 
 use image::RgbaImage;
 use tauri::AppHandle;
+use tauri_plugin_clipboard_manager::ClipboardExt;
 use vs_core::actions::ActionKind;
 use vs_core::geometry::MonitorInfo;
 
@@ -13,10 +14,22 @@ pub(crate) struct Captured {
 }
 
 pub(crate) fn dispatch(app: &AppHandle, action: ActionKind, captured: Captured) {
+    dispatch_with_origin(app, action, captured, false);
+}
+
+pub(crate) fn dispatch_with_origin(
+    app: &AppHandle,
+    action: ActionKind,
+    captured: Captured,
+    from_drawer: bool,
+) {
     let app = app.clone();
     std::thread::spawn(move || {
         let result = match &action {
-            ActionKind::Search { engine_id } => search_flow::run(&app, engine_id, &captured),
+            ActionKind::Search { engine_id } => {
+                search_flow::run_with_origin(&app, engine_id, &captured, from_drawer)
+            }
+            ActionKind::CopyImage => copy_image(&app, &captured.image),
             ActionKind::Ocr => ocr_flow::run(&app, &captured, false),
             ActionKind::Translate => ocr_flow::run(&app, &captured, true),
         };
@@ -25,6 +38,13 @@ pub(crate) fn dispatch(app: &AppHandle, action: ActionKind, captured: Captured) 
             crate::drawer::show_error(&app, &message, Some(&captured.monitor));
         }
     });
+}
+
+fn copy_image(app: &AppHandle, image: &RgbaImage) -> Result<(), String> {
+    let tauri_img = tauri::image::Image::new(image.as_raw(), image.width(), image.height());
+    app.clipboard()
+        .write_image(&tauri_img)
+        .map_err(|e| format!("Не удалось скопировать изображение в буфер обмена: {e}"))
 }
 
 use crate::{ocr_flow, search_flow};

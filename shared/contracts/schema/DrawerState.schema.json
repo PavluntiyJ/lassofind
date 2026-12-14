@@ -10,6 +10,10 @@
         "null"
       ]
     },
+    "hasLastCapture": {
+      "type": "boolean",
+      "default": false
+    },
     "tabs": {
       "type": "array",
       "items": {
@@ -43,6 +47,13 @@
         },
         "title": {
           "type": "string"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [
@@ -54,6 +65,10 @@
     },
     "EngineId": {
       "description": "Stable engine identifier, e.g. `yandex`, `google_lens`.",
+      "type": "string"
+    },
+    "LanguageTag": {
+      "description": "BCP 47 tag, e.g. `ru`, `en-US`.",
       "type": "string"
     },
     "TabContent": {
@@ -79,8 +94,19 @@
           "description": "Recognised text, rendered by the drawer UI itself.",
           "type": "object",
           "properties": {
+            "autoCopied": {
+              "type": "boolean",
+              "default": false
+            },
             "engine": {
               "type": "string"
+            },
+            "languages": {
+              "type": "array",
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/LanguageTag"
+              }
             },
             "text": {
               "type": "string"

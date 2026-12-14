@@ -2,4 +2,4 @@
 import type { TabContent } from "./TabContent";
 import type { TabStatus } from "./TabStatus";
 
-export type DrawerTab = { id: string, title: string, content: TabContent, status: TabStatus, };
+export type DrawerTab = { id: string, title: string, content: TabContent, status: TabStatus, url: string | null, };

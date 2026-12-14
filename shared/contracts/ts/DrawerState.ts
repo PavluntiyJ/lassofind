@@ -4,4 +4,4 @@ import type { DrawerTab } from "./DrawerTab";
 /**
  * Emitted to the drawer UI as `drawer:state` after every change.
  */
-export type DrawerState = { tabs: Array<DrawerTab>, active: string | null, };
+export type DrawerState = { tabs: Array<DrawerTab>, active: string | null, hasLastCapture: boolean, };
