@@ -186,6 +186,13 @@ impl OverlayInner {
             .collect()
     }
 
+    fn cancel_if_active(&mut self, epoch: u64) -> Option<Vec<String>> {
+        if !self.active || (epoch != 0 && self.epoch != epoch) {
+            return None;
+        }
+        Some(self.reset_session())
+    }
+
     fn register_mounted(&mut self, label: &str) -> Option<OverlayArm> {
         self.mounted.insert(label.to_owned());
         if !self.active {
@@ -444,12 +451,7 @@ fn apply_ops(app: &AppHandle, pool: &mut PoolPlan, ops: Vec<PoolOp>, destroyed: 
     }
 }
 
-fn hide_all_and_clear(app: &AppHandle, state: &OverlayState) {
-    let labels: Vec<String> = if let Ok(mut inner) = state.inner.lock() {
-        inner.reset_session()
-    } else {
-        Vec::new()
-    };
+fn clear_and_hide_labels(app: &AppHandle, state: &OverlayState, labels: Vec<String>) {
     state.frames.clear();
     crate::hotkey::disarm_escape(app);
     for label in labels {
@@ -458,6 +460,15 @@ fn hide_all_and_clear(app: &AppHandle, state: &OverlayState) {
             let _ = w.hide();
         }
     }
+}
+
+fn hide_all_and_clear(app: &AppHandle, state: &OverlayState) {
+    let labels: Vec<String> = if let Ok(mut inner) = state.inner.lock() {
+        inner.reset_session()
+    } else {
+        Vec::new()
+    };
+    clear_and_hide_labels(app, state, labels);
 }
 
 fn reconcile_layout(app: &AppHandle, layout: &DisplayLayout) {
@@ -539,11 +550,12 @@ pub(crate) fn reconcile(app: &AppHandle) {
 
 /// Cancels any active capture session (called from global Escape fallback).
 pub(crate) fn cancel_active(app: &AppHandle) {
-    if let Some(state) = app.try_state::<OverlayState>() {
-        let active = state.inner.lock().is_ok_and(|inner| inner.active);
-        if active {
-            hide_all_and_clear(app, &state);
-        }
+    if let Some(state) = app.try_state::<OverlayState>()
+        && let Ok(mut inner) = state.inner.lock()
+        && let Some(labels) = inner.cancel_if_active(0)
+    {
+        drop(inner);
+        clear_and_hide_labels(app, &state, labels);
     }
 }
 
@@ -808,15 +820,12 @@ pub(crate) fn overlay_submit(app: AppHandle, submit: OverlaySubmit) -> Result<()
 
 #[tauri::command]
 pub(crate) fn overlay_cancel(app: AppHandle, epoch: u64) {
-    let Some(state) = app.try_state::<OverlayState>() else {
-        return;
-    };
-    let should_hide = state
-        .inner
-        .lock()
-        .is_ok_and(|inner| inner.active && (epoch == 0 || inner.epoch == epoch));
-    if should_hide {
-        hide_all_and_clear(&app, &state);
+    if let Some(state) = app.try_state::<OverlayState>()
+        && let Ok(mut inner) = state.inner.lock()
+        && let Some(labels) = inner.cancel_if_active(epoch)
+    {
+        drop(inner);
+        clear_and_hide_labels(&app, &state, labels);
     }
 }
 
@@ -1014,5 +1023,35 @@ mod tests {
         assert!(!inner.watchdog_timed_out(3));
         inner.shown.insert("overlay-DISPLAY1-1".into());
         assert!(!inner.watchdog_timed_out(4));
+    }
+
+    #[test]
+    fn cancel_if_active_is_atomic_and_respects_epoch() {
+        let mut plan = PoolPlan::default();
+        plan.plan(&DisplayLayout {
+            monitors: vec![mon(r"\\.\DISPLAY1", 0, 0, 1920, 1080, 1.0)],
+        });
+        let mut inner = OverlayInner {
+            epoch: 5,
+            active: true,
+            pool: plan,
+            ..Default::default()
+        };
+
+        // Stale epoch is ignored without clearing active state.
+        assert!(inner.cancel_if_active(4).is_none());
+        assert!(inner.active);
+
+        // Matching epoch claims cancellation once; subsequent cancel sees inactive.
+        let labels = inner.cancel_if_active(5).unwrap();
+        assert_eq!(labels.len(), 1);
+        assert!(!inner.active);
+        assert!(inner.cancel_if_active(0).is_none());
+
+        // Epoch 0 cancels any active epoch.
+        inner.epoch = 6;
+        inner.active = true;
+        assert!(inner.cancel_if_active(0).is_some());
+        assert!(!inner.active);
     }
 }

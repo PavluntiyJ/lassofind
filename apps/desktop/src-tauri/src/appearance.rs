@@ -31,23 +31,21 @@ fn solid_background(pref: ThemePreference, window_theme: Option<Theme>) -> Color
     }
 }
 
-fn mica_effects(pref: ThemePreference) -> WindowEffectsConfig {
+fn mica_effects_with_state(pref: ThemePreference, state: EffectState) -> WindowEffectsConfig {
     let effect = match pref {
         ThemePreference::System => Effect::Mica,
         ThemePreference::Dark => Effect::MicaDark,
         ThemePreference::Light => Effect::MicaLight,
     };
-    EffectsBuilder::new()
-        .effect(effect)
-        .state(EffectState::FollowsWindowActiveState)
-        .build()
+    EffectsBuilder::new().effect(effect).state(state).build()
 }
 
-fn acrylic_effects() -> WindowEffectsConfig {
-    EffectsBuilder::new()
-        .effect(Effect::Acrylic)
-        .state(EffectState::Active)
-        .build()
+fn mica_effects(pref: ThemePreference) -> WindowEffectsConfig {
+    mica_effects_with_state(pref, EffectState::FollowsWindowActiveState)
+}
+
+fn mica_effects_active(pref: ThemePreference) -> WindowEffectsConfig {
+    mica_effects_with_state(pref, EffectState::Active)
 }
 
 #[cfg(windows)]
@@ -63,7 +61,11 @@ fn apply_win11_backdrop_for_webview_window(window: &WebviewWindow, pref: ThemePr
 fn apply_win11_backdrop_for_webview_window(_window: &WebviewWindow, _pref: ThemePreference) {}
 
 #[cfg(windows)]
-fn apply_win11_backdrop_for_drawer(window: &Window, ui_webview: Option<&Webview>) {
+fn apply_win11_backdrop_for_drawer(
+    window: &Window,
+    ui_webview: Option<&Webview>,
+    pref: ThemePreference,
+) {
     if let Ok(hwnd) = window.hwnd() {
         let raw = hwnd.0 as isize;
         vs_platform::theme::set_rounded_corners(raw);
@@ -72,11 +74,26 @@ fn apply_win11_backdrop_for_drawer(window: &Window, ui_webview: Option<&Webview>
     if let Some(ui) = ui_webview {
         let _ = ui.set_background_color(Some(Color(0, 0, 0, 0)));
     }
-    let _ = window.set_effects(acrylic_effects());
+    let _ = window.set_effects(mica_effects_active(pref));
 }
 
 #[cfg(not(windows))]
-fn apply_win11_backdrop_for_drawer(_window: &Window, _ui_webview: Option<&Webview>) {}
+fn apply_win11_backdrop_for_drawer(
+    _window: &Window,
+    _ui_webview: Option<&Webview>,
+    _pref: ThemePreference,
+) {
+}
+
+#[cfg(windows)]
+pub(crate) fn set_window_transitions_disabled(window: &WebviewWindow, disabled: bool) {
+    if let Ok(hwnd) = window.hwnd() {
+        vs_platform::theme::set_transitions_disabled(hwnd.0 as isize, disabled);
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn set_window_transitions_disabled(_window: &WebviewWindow, _disabled: bool) {}
 
 pub(crate) fn apply_main_window(window: &WebviewWindow, pref: ThemePreference) {
     let _ = window.set_theme(to_tauri_theme(pref));
@@ -96,7 +113,7 @@ pub(crate) fn apply_drawer_window(
 ) {
     let _ = window.set_theme(to_tauri_theme(pref));
     if supports_mica() {
-        apply_win11_backdrop_for_drawer(window, ui_webview);
+        apply_win11_backdrop_for_drawer(window, ui_webview, pref);
     } else {
         let resolved = window.theme().ok();
         let _ = window.set_effects(None::<WindowEffectsConfig>);
@@ -114,6 +131,13 @@ pub(crate) fn drawer_ui_initial_color(pref: ThemePreference) -> Color {
     }
 }
 
+pub(crate) fn drawer_content_background(
+    pref: ThemePreference,
+    window_theme: Option<Theme>,
+) -> Color {
+    solid_background(pref, window_theme)
+}
+
 pub(crate) fn apply_settings(app: &AppHandle, settings: &Settings) {
     if let Some(main) = app.get_webview_window("main") {
         apply_main_window(&main, settings.theme);
@@ -121,5 +145,37 @@ pub(crate) fn apply_settings(app: &AppHandle, settings: &Settings) {
     if let Some(drawer) = app.get_window("drawer") {
         let ui = app.get_webview("drawer-ui");
         apply_drawer_window(&drawer, ui.as_ref(), settings.theme);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_theme_preferences_to_tauri_theme() {
+        assert_eq!(to_tauri_theme(ThemePreference::System), None);
+        assert_eq!(to_tauri_theme(ThemePreference::Dark), Some(Theme::Dark));
+        assert_eq!(to_tauri_theme(ThemePreference::Light), Some(Theme::Light));
+    }
+
+    #[test]
+    fn resolves_solid_backgrounds_for_light_dark_and_system() {
+        assert_eq!(
+            solid_background(ThemePreference::Light, Some(Theme::Dark)),
+            Color(243, 243, 243, 255)
+        );
+        assert_eq!(
+            solid_background(ThemePreference::Dark, Some(Theme::Light)),
+            Color(32, 32, 32, 255)
+        );
+        assert_eq!(
+            solid_background(ThemePreference::System, Some(Theme::Light)),
+            Color(243, 243, 243, 255)
+        );
+        assert_eq!(
+            solid_background(ThemePreference::System, Some(Theme::Dark)),
+            Color(32, 32, 32, 255)
+        );
     }
 }

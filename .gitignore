@@ -26,3 +26,4 @@ Thumbs.db
 # Captures must never be committed
 *.capture.png
 /captures/
+/QA-*/

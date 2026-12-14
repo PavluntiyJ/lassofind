@@ -18,6 +18,42 @@ struct HotkeyInner {
     last_error: Option<String>,
 }
 
+impl HotkeyInner {
+    fn begin_pause(&mut self) -> Option<String> {
+        if self.paused {
+            return None;
+        }
+        self.paused = true;
+        self.current.clone()
+    }
+
+    fn begin_resume(&mut self) -> Option<String> {
+        if !self.paused {
+            return None;
+        }
+        self.paused = false;
+        self.current.clone()
+    }
+
+    fn begin_arm_escape(&mut self) -> bool {
+        if self.escape_armed {
+            return false;
+        }
+        self.escape_armed = true;
+        true
+    }
+
+    fn rollback_arm_escape(&mut self) {
+        self.escape_armed = false;
+    }
+
+    fn take_disarm_escape(&mut self) -> bool {
+        let prev = self.escape_armed;
+        self.escape_armed = false;
+        prev
+    }
+}
+
 #[derive(Default)]
 struct HotkeyState {
     inner: Mutex<HotkeyInner>,
@@ -73,7 +109,12 @@ pub(crate) fn register(app: &AppHandle, hotkey: &str) -> Result<String, String> 
     app.global_shortcut()
         .on_shortcut(normalized.as_str(), |app, _shortcut, event| {
             if event.state == ShortcutState::Pressed {
-                request_capture(app);
+                // Defer out of `tauri-plugin-global-shortcut`'s callback so we never
+                // re-enter its internal mutex if capture setup touches shortcuts.
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    request_capture(&handle);
+                });
             }
         })
         .map_err(|e| {
@@ -137,16 +178,7 @@ pub(crate) fn pause(app: &AppHandle) {
     let Some(state) = app.try_state::<HotkeyState>() else {
         return;
     };
-    let to_unregister = {
-        let Ok(mut g) = state.inner.lock() else {
-            return;
-        };
-        if g.paused {
-            return;
-        }
-        g.paused = true;
-        g.current.clone()
-    };
+    let to_unregister = state.inner.lock().ok().and_then(|mut g| g.begin_pause());
     if let Some(hotkey) = to_unregister {
         let _ = app.global_shortcut().unregister(hotkey.as_str());
     }
@@ -161,16 +193,7 @@ pub(crate) fn resume(app: &AppHandle) {
     let Some(state) = app.try_state::<HotkeyState>() else {
         return;
     };
-    let to_register = {
-        let Ok(mut g) = state.inner.lock() else {
-            return;
-        };
-        if !g.paused {
-            return;
-        }
-        g.paused = false;
-        g.current.clone()
-    };
+    let to_register = state.inner.lock().ok().and_then(|mut g| g.begin_resume());
     if let Some(hotkey) = to_register {
         match register(app, &hotkey) {
             Ok(_) => set_error(app, None),
@@ -189,26 +212,31 @@ pub(crate) fn arm_escape(app: &AppHandle) {
     let Some(state) = app.try_state::<HotkeyState>() else {
         return;
     };
-    {
-        let Ok(mut g) = state.inner.lock() else {
-            return;
-        };
-        if g.escape_armed {
-            return;
-        }
-        g.escape_armed = true;
+    let should_arm = state
+        .inner
+        .lock()
+        .ok()
+        .is_some_and(|mut g| g.begin_arm_escape());
+    if !should_arm {
+        return;
     }
     let res = app
         .global_shortcut()
         .on_shortcut("Escape", |app, _shortcut, event| {
             if event.state == ShortcutState::Pressed {
-                crate::overlay::cancel_active(app);
+                // Critical: never call `cancel_active` / `unregister("Escape")`
+                // synchronously inside `on_shortcut`, or `tauri-plugin-global-shortcut`
+                // deadlocks on its internal `shortcuts_` mutex.
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    crate::overlay::cancel_active(&handle);
+                });
             }
         });
     if res.is_err()
         && let Ok(mut g) = state.inner.lock()
     {
-        g.escape_armed = false;
+        g.rollback_arm_escape();
     }
 }
 
@@ -216,14 +244,11 @@ pub(crate) fn disarm_escape(app: &AppHandle) {
     let Some(state) = app.try_state::<HotkeyState>() else {
         return;
     };
-    let was_armed = {
-        let Ok(mut g) = state.inner.lock() else {
-            return;
-        };
-        let prev = g.escape_armed;
-        g.escape_armed = false;
-        prev
-    };
+    let was_armed = state
+        .inner
+        .lock()
+        .ok()
+        .is_some_and(|mut g| g.take_disarm_escape());
     if was_armed {
         let _ = app.global_shortcut().unregister("Escape");
     }
@@ -255,5 +280,32 @@ mod tests {
         assert_eq!(inner.current.as_deref(), Some("Alt+S"));
         inner.paused = false;
         assert!(!inner.paused);
+    }
+
+    #[test]
+    fn pause_and_resume_are_idempotent() {
+        let mut inner = HotkeyInner {
+            current: Some("Alt+S".into()),
+            ..Default::default()
+        };
+        assert_eq!(inner.begin_pause().as_deref(), Some("Alt+S"));
+        assert!(inner.paused);
+        assert!(inner.begin_pause().is_none());
+
+        assert_eq!(inner.begin_resume().as_deref(), Some("Alt+S"));
+        assert!(!inner.paused);
+        assert!(inner.begin_resume().is_none());
+    }
+
+    #[test]
+    fn escape_arm_and_disarm_are_idempotent_and_support_rollback() {
+        let mut inner = HotkeyInner::default();
+        assert!(inner.begin_arm_escape());
+        assert!(!inner.begin_arm_escape());
+        inner.rollback_arm_escape();
+        assert!(!inner.escape_armed);
+        assert!(inner.begin_arm_escape());
+        assert!(inner.take_disarm_escape());
+        assert!(!inner.take_disarm_escape());
     }
 }

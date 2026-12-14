@@ -28,12 +28,12 @@ mod imp {
     use windows::UI::ViewManagement::{UIColorType, UISettings};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmExtendFrameIntoClientArea,
-        DwmSetWindowAttribute,
+        DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DwmExtendFrameIntoClientArea, DwmFlush, DwmSetWindowAttribute,
     };
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use windows::Win32::UI::Controls::MARGINS;
-    use windows::core::{s, w};
+    use windows::core::{BOOL, s, w};
 
     use super::SystemAccentRgb;
 
@@ -113,6 +113,26 @@ mod imp {
             );
         }
     }
+
+    pub fn set_transitions_disabled(hwnd: isize, disabled: bool) {
+        let val = BOOL::from(disabled);
+        // SAFETY: caller passes a valid top-level window HWND; `val` is a 4-byte Win32 BOOL.
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                HWND(hwnd as *mut _),
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                (&raw const val).cast(),
+                size_of_val(&val) as u32,
+            );
+        }
+    }
+
+    pub fn flush_dwm() {
+        // SAFETY: DwmFlush has no preconditions and safely returns an error if DWM is inactive.
+        unsafe {
+            let _ = DwmFlush();
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -130,6 +150,10 @@ mod imp {
     pub fn extend_frame_for_backdrop(_hwnd: isize) {}
 
     pub fn set_rounded_corners(_hwnd: isize) {}
+
+    pub fn set_transitions_disabled(_hwnd: isize, _disabled: bool) {}
+
+    pub fn flush_dwm() {}
 }
 
 /// Returns the current OS accent colour if supported on this platform.
@@ -151,6 +175,16 @@ pub fn extend_frame_for_backdrop(hwnd: isize) {
 /// Requests standard Windows 11 rounded corners for an undecorated window.
 pub fn set_rounded_corners(hwnd: isize) {
     imp::set_rounded_corners(hwnd);
+}
+
+/// Temporarily disables or re-enables DWM open/close/hide animations for `hwnd`.
+pub fn set_transitions_disabled(hwnd: isize, disabled: bool) {
+    imp::set_transitions_disabled(hwnd, disabled);
+}
+
+/// Waits for DWM to finish composing the current desktop frame.
+pub fn flush_dwm() {
+    imp::flush_dwm();
 }
 
 #[cfg(test)]

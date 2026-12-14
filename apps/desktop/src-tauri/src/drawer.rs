@@ -446,6 +446,7 @@ fn ensure_drawer_window(app: &AppHandle, near: Option<&MonitorInfo>) -> Result<W
     {
         *slot = Some(id);
     }
+    crate::appearance::apply_drawer_window(&window, None, settings.theme);
     let _ = window.show();
     let _ = window.set_focus();
 
@@ -489,6 +490,12 @@ fn ensure_drawer_window(app: &AppHandle, near: Option<&MonitorInfo>) -> Result<W
                     }
                 });
             }
+        }
+        WindowEvent::ScaleFactorChanged { .. } => {
+            let h = app_for_events.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = relayout(&h);
+            });
         }
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
@@ -572,8 +579,10 @@ fn create_engine_webview(
     let content_h = (inner.height - chrome_h).max(1.0);
 
     let settings = crate::settings_store::current(app);
-    let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(initial_url))
-        .background_color(tauri::window::Color(20, 23, 30, 255));
+    let mut builder =
+        WebviewBuilder::new(&label, WebviewUrl::External(initial_url)).background_color(
+            crate::appearance::drawer_content_background(settings.theme, window.theme().ok()),
+        );
 
     match settings.webview_profile {
         WebviewProfile::Persistent => {

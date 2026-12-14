@@ -115,11 +115,15 @@ fn trigger_capture(app: AppHandle) {
     if let Some(main) = app.get_webview_window("main")
         && main.is_visible().unwrap_or(false)
     {
+        appearance::set_window_transitions_disabled(&main, true);
         let _ = main.hide();
         let handle = app.clone();
         std::thread::spawn(move || {
-            // Let DWM finish hiding the Settings window before capturing the screen.
-            std::thread::sleep(Duration::from_millis(120));
+            // Flush DWM frames and wait briefly so the hidden Settings window
+            // cannot leave a translucent fade ghost in the screen capture.
+            vs_platform::theme::flush_dwm();
+            vs_platform::theme::flush_dwm();
+            std::thread::sleep(Duration::from_millis(200));
             request_capture(&handle);
         });
         return;
@@ -136,6 +140,7 @@ pub(crate) fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let settings = settings_store::current(app);
         appearance::apply_main_window(&window, settings.theme);
+        appearance::set_window_transitions_disabled(&window, false);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();

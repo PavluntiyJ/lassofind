@@ -70,7 +70,7 @@ pub struct Settings {
 
 impl Settings {
     pub const SCHEMA_VERSION: u32 = 1;
-    pub const DEFAULT_DRAWER_WIDTH: u32 = 500;
+    pub const DEFAULT_DRAWER_WIDTH: u32 = 560;
     pub const MIN_DRAWER_WIDTH: u32 = 340;
     pub const MAX_DRAWER_WIDTH: u32 = 1400;
 
@@ -131,7 +131,7 @@ mod tests {
         assert_eq!(s.hotkey, "Ctrl+Alt+F");
         assert_eq!(s.result_mode, ResultMode::Browser);
         assert_eq!(s.theme, ThemePreference::System);
-        assert_eq!(s.drawer_width, 500);
+        assert_eq!(s.drawer_width, Settings::DEFAULT_DRAWER_WIDTH);
     }
 
     #[test]
