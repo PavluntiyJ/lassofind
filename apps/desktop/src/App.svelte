@@ -25,7 +25,7 @@ const DEFAULT_SETTINGS: Settings = {
   hotkey: "Alt+S",
   resultMode: "browser",
   theme: "system",
-  drawerWidth: 560,
+  drawerWidth: 760,
   engineOrder: ["yandex", "google_lens", "bing", "saucenao", "tineye"],
   disabledEngines: ["saucenao", "tineye"],
   translateProvider: "yandex",
@@ -436,7 +436,8 @@ function isRequestedTag(tag: string): boolean {
     </div>
   </header>
 
-  <main class="content">
+  <div class="scroll-region">
+    <main class="content">
     {#if error}
       <div class="fluent-infobar" data-severity="error" role="alert">
         <span>{error}</span>
@@ -934,12 +935,20 @@ function isRequestedTag(tag: string): boolean {
         </footer>
       </section>
     {/if}
-  </main>
+    </main>
+  </div>
 </div>
 
 <style>
+  :global(html),
+  :global(body) {
+    height: 100%;
+    overflow: hidden;
+  }
+
   .shell {
-    min-height: 100vh;
+    height: 100vh;
+    overflow: hidden;
     background: var(--bg-mica-tint);
     display: flex;
     flex-direction: column;
@@ -950,8 +959,8 @@ function isRequestedTag(tag: string): boolean {
   }
 
   .topbar {
-    position: sticky;
-    top: 0;
+    position: relative;
+    flex-shrink: 0;
     z-index: 10;
     display: flex;
     align-items: center;
@@ -959,12 +968,17 @@ function isRequestedTag(tag: string): boolean {
     gap: 16px;
     padding: 14px 24px;
     border-bottom: 1px solid var(--divider);
-    background: var(--bg-topbar-tint);
-    backdrop-filter: blur(24px) saturate(1.1);
+    background: var(--layer-fill);
   }
 
   :root[data-material="solid"] .topbar {
     background: var(--bg-solid);
+  }
+
+  .scroll-region {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
   }
 
   .brand {

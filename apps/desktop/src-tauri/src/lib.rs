@@ -240,6 +240,8 @@ pub fn run() {
             drawer::drawer_set_chrome_height,
             drawer::drawer_run_action,
             drawer::drawer_open_settings,
+            drawer::drawer_get_zoom,
+            drawer::drawer_set_zoom,
             drawer::drawer_dismiss_block,
             ocr_flow::ocr_copy,
             ocr_flow::ocr_translate,

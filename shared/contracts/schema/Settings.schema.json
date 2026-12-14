@@ -32,7 +32,7 @@
       "description": "Remembered logical width of the results drawer in pixels.",
       "type": "integer",
       "format": "uint32",
-      "default": 560,
+      "default": 760,
       "minimum": 0
     },
     "engineOrder": {

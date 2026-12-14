@@ -95,10 +95,15 @@ const barPos = $derived.by(() => {
 
 const sizePillPos = $derived.by(() => {
   if (!activeRect || !physDims || physDims.w < 2 || physDims.h < 2) return null;
-  return computeSizePillPosition(activeRect, sizePillW, sizePillH, {
-    width: viewportW,
-    height: viewportH,
-  });
+  const avoidBar = barPos ? { x: barPos.left, y: barPos.top, width: barW, height: barH } : null;
+  return computeSizePillPosition(
+    activeRect,
+    sizePillW,
+    sizePillH,
+    { width: viewportW, height: viewportH },
+    60,
+    avoidBar,
+  );
 });
 
 const lassoPath = $derived.by(() => {

@@ -226,4 +226,40 @@ describe("overlay selection math", () => {
     expect(computeHandlePosition("nw", full, vp)).toEqual({ x: 6, y: 6 });
     expect(computeHandlePosition("se", full, vp)).toEqual({ x: 1914, y: 1074 });
   });
+
+  it("keeps size pill clear of action bar near bottom, top, and full-screen edges (VS-09)", () => {
+    const overlaps = (
+      a: { x: number; y: number; width: number; height: number },
+      b: { x: number; y: number; width: number; height: number },
+    ) => a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+
+    const vp = { width: 2560, height: 1440 };
+    // Bottom-right selection: action bar moves above selection, size pill must not hide behind it.
+    const bottomRight = { x: 2135, y: 1249, width: 425, height: 191 };
+    const barPos = computeBarPosition(bottomRight, 620, 44, vp);
+    const barBox = { x: barPos.left, y: barPos.top, width: 620, height: 44 };
+    const pillPos = computeSizePillPosition(bottomRight, 92, 24, vp, 60, barBox);
+    const pillBox = { x: pillPos.left, y: pillPos.top, width: 92, height: 24 };
+    expect(overlaps(pillBox, barBox)).toBe(false);
+    expect(pillBox.y).toBeGreaterThanOrEqual(8);
+    expect(pillBox.y + pillBox.height).toBeLessThanOrEqual(vp.height - 8);
+
+    // Top-right selection: size pill stays inside viewport and clear of action bar below.
+    const topRight = { x: 2135, y: 0, width: 425, height: 150 };
+    const barTop = computeBarPosition(topRight, 620, 44, vp);
+    const barTopBox = { x: barTop.left, y: barTop.top, width: 620, height: 44 };
+    const pillTop = computeSizePillPosition(topRight, 92, 24, vp, 60, barTopBox);
+    const pillTopBox = { x: pillTop.left, y: pillTop.top, width: 92, height: 24 };
+    expect(overlaps(pillTopBox, barTopBox)).toBe(false);
+    expect(pillTopBox.y).toBeGreaterThanOrEqual(8);
+
+    // Full-screen selection: size pill avoids bottom fallback action bar.
+    const full = { x: 0, y: 0, width: 2560, height: 1440 };
+    const barFull = computeBarPosition(full, 620, 44, vp);
+    const barFullBox = { x: barFull.left, y: barFull.top, width: 620, height: 44 };
+    const pillFull = computeSizePillPosition(full, 92, 24, vp, 60, barFullBox);
+    const pillFullBox = { x: pillFull.left, y: pillFull.top, width: 92, height: 24 };
+    expect(overlaps(pillFullBox, barFullBox)).toBe(false);
+    expect(pillFullBox.y).toBeGreaterThanOrEqual(8);
+  });
 });

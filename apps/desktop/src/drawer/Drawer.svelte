@@ -13,6 +13,7 @@ let status = $state<AppStatus | null>(null);
 let engines = $state<EngineSpec[]>([]);
 let pickerOpen = $state(false);
 let chromeH = $state(78);
+let zoom = $state(1);
 
 let editableText = $state("");
 let lastSyncedOcrKey = "";
@@ -157,6 +158,11 @@ function syncTheme(s: Settings | null, st: AppStatus | null) {
   });
 }
 
+async function applyZoom(next: number) {
+  const clamped = Math.min(1.5, Math.max(0.5, Math.round(next * 20) / 20));
+  zoom = await api.drawerSetZoom(clamped);
+}
+
 function onKeyDown(e: KeyboardEvent) {
   const code = resolveKeyCode(e);
   if (code === "Escape") {
@@ -179,6 +185,23 @@ function onKeyDown(e: KeyboardEvent) {
       void nav("reload");
     }
     return;
+  }
+  if (e.ctrlKey && activeIsEngineView) {
+    if (e.key === "-" || e.code === "Minus" || e.code === "NumpadSubtract") {
+      e.preventDefault();
+      void applyZoom(zoom - 0.1);
+      return;
+    }
+    if (e.key === "=" || e.key === "+" || e.code === "Equal" || e.code === "NumpadAdd") {
+      e.preventDefault();
+      void applyZoom(zoom + 0.1);
+      return;
+    }
+    if (e.key === "0" || e.code === "Digit0" || e.code === "Numpad0") {
+      e.preventDefault();
+      void applyZoom(1);
+      return;
+    }
   }
   if (e.altKey && code === "ArrowLeft" && activeIsEngineView) {
     e.preventDefault();
@@ -215,17 +238,19 @@ onMount(() => {
     unlisteners.push(uState, uSettings);
 
     try {
-      const [initialState, s, st, eng] = await Promise.all([
+      const [initialState, s, st, eng, initialZoom] = await Promise.all([
         api.drawerGetState(),
         api.settings(),
         api.status().catch(() => null),
         api.engines(),
+        api.drawerGetZoom().catch(() => 1),
       ]);
       if (!disposed) {
         drawer = initialState;
         settings = s;
         status = st;
         engines = eng;
+        zoom = initialZoom;
         syncTheme(s, st);
       }
     } catch (e) {
@@ -353,6 +378,37 @@ onMount(() => {
         <span class="host-pill type-caption" title={activeTab.url ?? ""}>
           {activeHost || activeTab.title}
         </span>
+
+        <div class="zoom-group" role="group" aria-label="Масштаб страницы">
+          <button
+            type="button"
+            class="fluent-icon-btn zoom-btn"
+            title="Уменьшить масштаб (Ctrl+-)"
+            aria-label="Уменьшить масштаб"
+            disabled={zoom <= 0.5}
+            onclick={() => void applyZoom(zoom - 0.1)}
+          >
+            −
+          </button>
+          <button
+            type="button"
+            class="fluent-btn-subtle zoom-reset"
+            title="Сбросить масштаб до 100% (Ctrl+0)"
+            onclick={() => void applyZoom(1)}
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            class="fluent-icon-btn zoom-btn"
+            title="Увеличить масштаб (Ctrl++)"
+            aria-label="Увеличить масштаб"
+            disabled={zoom >= 1.5}
+            onclick={() => void applyZoom(zoom + 0.1)}
+          >
+            +
+          </button>
+        </div>
 
         <button
           type="button"
@@ -762,6 +818,33 @@ onMount(() => {
     flex-shrink: 0;
     font-size: 12px;
     padding: 4px 8px;
+  }
+
+  .zoom-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    flex-shrink: 0;
+    padding: 1px;
+    border-radius: var(--radius-sm);
+    background: var(--control-bg);
+    border: 1px solid var(--stroke-control);
+  }
+
+  .zoom-btn {
+    width: 22px;
+    height: 22px;
+    font-size: 13px;
+    line-height: 1;
+  }
+
+  .zoom-reset {
+    min-width: 42px;
+    height: 22px;
+    padding: 0 5px;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--fg-secondary);
   }
 
   .engine-picker {

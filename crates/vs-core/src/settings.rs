@@ -70,7 +70,7 @@ pub struct Settings {
 
 impl Settings {
     pub const SCHEMA_VERSION: u32 = 1;
-    pub const DEFAULT_DRAWER_WIDTH: u32 = 560;
+    pub const DEFAULT_DRAWER_WIDTH: u32 = 760;
     pub const MIN_DRAWER_WIDTH: u32 = 340;
     pub const MAX_DRAWER_WIDTH: u32 = 1400;
 

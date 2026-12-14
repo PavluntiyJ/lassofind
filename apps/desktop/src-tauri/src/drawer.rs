@@ -34,6 +34,17 @@ const MIN_CHROME_HEIGHT: f64 = 38.0;
 const TEXT_TAB_ID: &str = "ocr";
 const ERROR_TAB_ID: &str = "error";
 const RESIZE_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
+const MIN_DRAWER_ZOOM: f64 = 0.5;
+const MAX_DRAWER_ZOOM: f64 = 1.5;
+const DEFAULT_DRAWER_ZOOM: f64 = 1.0;
+
+pub(crate) fn clamp_drawer_zoom(zoom: f64) -> f64 {
+    if !zoom.is_finite() {
+        return DEFAULT_DRAWER_ZOOM;
+    }
+    let clamped = zoom.clamp(MIN_DRAWER_ZOOM, MAX_DRAWER_ZOOM);
+    (clamped * 20.0).round() / 20.0
+}
 
 #[derive(Debug, Clone, Default)]
 struct TabMeta {
@@ -281,6 +292,7 @@ struct DrawerRuntime {
     last_capture: Mutex<Option<Captured>>,
     last_monitor: Mutex<Option<MonitorId>>,
     chrome_height: Mutex<f64>,
+    zoom: Mutex<f64>,
     resize_gen: AtomicU64,
 }
 
@@ -296,6 +308,7 @@ pub(crate) fn init(app: &tauri::App) -> tauri::Result<()> {
         last_capture: Mutex::new(None),
         last_monitor: Mutex::new(None),
         chrome_height: Mutex::new(DEFAULT_CHROME_HEIGHT),
+        zoom: Mutex::new(DEFAULT_DRAWER_ZOOM),
         resize_gen: AtomicU64::new(0),
     });
     Ok(())
@@ -579,10 +592,12 @@ fn create_engine_webview(
     let content_h = (inner.height - chrome_h).max(1.0);
 
     let settings = crate::settings_store::current(app);
-    let mut builder =
-        WebviewBuilder::new(&label, WebviewUrl::External(initial_url)).background_color(
-            crate::appearance::drawer_content_background(settings.theme, window.theme().ok()),
-        );
+    let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(initial_url))
+        .zoom_hotkeys_enabled(true)
+        .background_color(crate::appearance::drawer_content_background(
+            settings.theme,
+            window.theme().ok(),
+        ));
 
     match settings.webview_profile {
         WebviewProfile::Persistent => {
@@ -672,13 +687,18 @@ fn create_engine_webview(
         NewWindowResponse::Deny
     });
 
-    window
+    let wv = window
         .add_child(
             builder,
             LogicalPosition::new(0.0, chrome_h),
             LogicalSize::new(inner.width.max(1.0), content_h),
         )
-        .map_err(|e| format!("engine webview add_child: {e}"))
+        .map_err(|e| format!("engine webview add_child: {e}"))?;
+    let current_zoom = rt.zoom.lock().map_or(DEFAULT_DRAWER_ZOOM, |z| *z);
+    if (current_zoom - DEFAULT_DRAWER_ZOOM).abs() > 0.001 {
+        let _ = wv.set_zoom(current_zoom);
+    }
+    Ok(wv)
 }
 
 /// Immediately shows the drawer tab in `Loading` state before slow HTTP uploads.
@@ -932,6 +952,31 @@ pub(crate) fn drawer_open_settings(app: AppHandle) {
 }
 
 #[tauri::command]
+pub(crate) fn drawer_get_zoom(app: AppHandle) -> f64 {
+    app.try_state::<DrawerRuntime>()
+        .and_then(|rt| rt.zoom.lock().ok().map(|z| *z))
+        .unwrap_or(DEFAULT_DRAWER_ZOOM)
+}
+
+#[tauri::command]
+pub(crate) async fn drawer_set_zoom(app: AppHandle, zoom: f64) -> f64 {
+    let clamped = clamp_drawer_zoom(zoom);
+    let Some(rt) = app.try_state::<DrawerRuntime>() else {
+        return clamped;
+    };
+    if let Ok(mut slot) = rt.zoom.lock() {
+        *slot = clamped;
+    }
+    let engine_ids = rt.model.lock().map(|m| m.engine_ids()).unwrap_or_default();
+    for id in engine_ids {
+        if let Some(wv) = app.get_webview(&tab_webview_label(&id)) {
+            let _ = wv.set_zoom(clamped);
+        }
+    }
+    clamped
+}
+
+#[tauri::command]
 pub(crate) async fn drawer_dismiss_block(app: AppHandle, id: String) {
     let changed = app
         .try_state::<DrawerRuntime>()
@@ -1074,5 +1119,14 @@ mod tests {
             Some(BlockKind::Captcha)
         );
         assert_eq!(detect_block_title("Yandex Images"), None);
+    }
+
+    #[test]
+    fn clamps_and_rounds_drawer_zoom() {
+        assert_eq!(clamp_drawer_zoom(0.1), 0.5);
+        assert_eq!(clamp_drawer_zoom(3.0), 1.5);
+        assert_eq!(clamp_drawer_zoom(f64::NAN), 1.0);
+        assert_eq!(clamp_drawer_zoom(0.81), 0.8);
+        assert_eq!(clamp_drawer_zoom(1.0), 1.0);
     }
 }

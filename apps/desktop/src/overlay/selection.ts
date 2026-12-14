@@ -309,22 +309,70 @@ export function computeSizePillPosition(
   pillHeight: number,
   viewport: ViewportSize,
   topSafeZoneHeight = 60,
+  avoidRect?: CssRect | null,
 ): BarPosition {
   const margin = 8;
   const maxLeft = Math.max(margin, viewport.width - pillWidth - margin);
+  const maxTop = Math.max(margin, viewport.height - pillHeight - margin);
   const left = Math.round(clamp(rect.x, margin, maxLeft));
-  const preferredTop = Math.round(rect.y - pillHeight - margin);
+  const insideLeft = Math.round(clamp(rect.x + margin, margin, maxLeft));
   const pillZone = topPillAvoidRect(viewport, topSafeZoneHeight);
+  const paddedAvoid: CssRect | null = avoidRect
+    ? {
+        x: avoidRect.x - 4,
+        y: avoidRect.y - 4,
+        width: avoidRect.width + 8,
+        height: avoidRect.height + 8,
+      }
+    : null;
 
-  if (
-    preferredTop >= margin &&
-    !rectsOverlap({ x: left, y: preferredTop, width: pillWidth, height: pillHeight }, pillZone)
-  ) {
+  const fits = (candLeft: number, candTop: number) => {
+    const box = { x: candLeft, y: candTop, width: pillWidth, height: pillHeight };
+    return (
+      candLeft >= margin &&
+      candLeft + pillWidth + margin <= viewport.width &&
+      candTop >= margin &&
+      candTop + pillHeight + margin <= viewport.height &&
+      !rectsOverlap(box, pillZone) &&
+      (!paddedAvoid || !rectsOverlap(box, paddedAvoid))
+    );
+  };
+
+  // 1. Above selection
+  const preferredTop = Math.round(rect.y - pillHeight - margin);
+  if (fits(left, preferredTop)) {
     return { left, top: preferredTop };
   }
-  const insideTop = Math.round(
-    clamp(rect.y + margin, margin, Math.max(margin, viewport.height - pillHeight - margin)),
+
+  // 2. Below selection
+  const belowTop = Math.round(rect.y + rect.height + margin);
+  if (fits(left, belowTop)) {
+    return { left, top: belowTop };
+  }
+
+  // 3. Above action bar when action bar itself sits above the selection (e.g. near bottom edge)
+  if (avoidRect) {
+    const aboveBarTop = Math.round(avoidRect.y - pillHeight - margin);
+    const aboveBarBox = { x: left, y: aboveBarTop, width: pillWidth, height: pillHeight };
+    if (fits(left, aboveBarTop) && !rectsOverlap(aboveBarBox, rect)) {
+      return { left, top: aboveBarTop };
+    }
+  }
+
+  // 4. Inside top-left of selection
+  const insideTop = Math.round(clamp(rect.y + margin, margin, maxTop));
+  if (fits(insideLeft, insideTop)) {
+    return { left: insideLeft, top: insideTop };
+  }
+
+  // 5. Inside bottom-left of selection
+  const insideBottom = Math.round(
+    clamp(rect.y + rect.height - pillHeight - margin, margin, maxTop),
   );
+  if (fits(insideLeft, insideBottom)) {
+    return { left: insideLeft, top: insideBottom };
+  }
+
   return { left, top: insideTop };
 }
 
