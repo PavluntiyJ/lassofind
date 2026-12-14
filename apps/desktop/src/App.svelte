@@ -1,517 +1,1234 @@
 <script lang="ts">
-import type { EngineSpec, Settings, TranslateProvider } from "$contracts";
+import { listen } from "@tauri-apps/api/event";
+import { onMount, tick } from "svelte";
+import type {
+  EngineSpec,
+  ResultMode,
+  Settings,
+  ThemePreference,
+  TranslateProvider,
+  WebviewProfile,
+} from "$contracts";
 import { type AppStatus, api } from "./lib/api";
+import { formatHotkeyEvent, formatLiveModifiers } from "./lib/hotkey";
+import {
+  analyzeOcrLanguages,
+  parseLanguageList,
+  primarySubtag,
+  WINDOWS_RU_OCR_CMD,
+} from "./lib/ocr-diagnostics";
+import { applyTheme } from "./lib/theme";
+
+const DEFAULT_SETTINGS: Settings = {
+  schemaVersion: 1,
+  hotkey: "Alt+S",
+  resultMode: "browser",
+  theme: "system",
+  drawerWidth: 500,
+  engineOrder: ["yandex", "google_lens", "bing", "saucenao", "tineye"],
+  disabledEngines: ["saucenao", "tineye"],
+  translateProvider: "yandex",
+  translateTarget: "ru",
+  ocrLanguages: ["ru", "en"],
+  webviewProfile: "persistent",
+  launchAtLogin: false,
+  browserOnlyEngines: ["google_lens"],
+  copyOcrText: true,
+};
+
+const COMMON_TARGET_LANGS = [
+  { code: "ru", label: "Русский (ru)" },
+  { code: "en", label: "Английский (en)" },
+  { code: "de", label: "Немецкий (de)" },
+  { code: "fr", label: "Французский (fr)" },
+  { code: "es", label: "Испанский (es)" },
+  { code: "ja", label: "Японский (ja)" },
+  { code: "zh", label: "Китайский (zh)" },
+  { code: "ko", label: "Корейский (ko)" },
+  { code: "uk", label: "Украинский (uk)" },
+  { code: "tr", label: "Турецкий (tr)" },
+];
 
 let status = $state<AppStatus | null>(null);
 let engines = $state<EngineSpec[]>([]);
 let settings = $state<Settings | null>(null);
-let error = $state<string | null>(null);
-let saveNotice = $state<string | null>(null);
+let loading = $state(true);
 let saving = $state(false);
+let saveNotice = $state<string | null>(null);
+let error = $state<string | null>(null);
+
+let hotkeyDraft = $state("");
+let hotkeyPreview = $state<string | null>(null);
+let hotkeyHint = $state<string | null>(null);
 let capturingHotkey = $state(false);
-let ocrLangsInput = $state("ru, en");
+let hotkeyInputEl = $state<HTMLInputElement | null>(null);
 
-const engineMap = $derived(new Map(engines.map((e) => [e.id, e])));
+let ocrLanguagesText = $state("");
+let ocrNotice = $state<string | null>(null);
+let checkingOcr = $state(false);
+let copiedCmd = $state(false);
+let copiedWayland = $state(false);
 
-const orderedEngines = $derived.by(() => {
-  if (!settings) return engines;
-  const known = new Set(settings.engineOrder);
-  const list: EngineSpec[] = [];
-  for (const id of settings.engineOrder) {
-    const spec = engineMap.get(id);
-    if (spec) list.push(spec);
-  }
-  for (const spec of engines) {
-    if (!known.has(spec.id)) list.push(spec);
-  }
-  return list;
-});
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let cmdTimer: ReturnType<typeof setTimeout> | null = null;
+let waylandTimer: ReturnType<typeof setTimeout> | null = null;
+let persistQueue: Promise<void> = Promise.resolve();
 
-async function load() {
-  try {
-    const [st, eng, cfg] = await Promise.all([api.status(), api.engines(), api.settings()]);
-    status = st;
-    engines = eng;
-    settings = cfg;
-    ocrLangsInput = cfg.ocrLanguages.join(", ");
-  } catch (e) {
-    error = String(e);
-  }
-}
-
-async function persist(next: Settings) {
-  saving = true;
-  error = null;
-  saveNotice = null;
-  try {
-    const saved = await api.setSettings(next);
-    settings = saved;
-    ocrLangsInput = saved.ocrLanguages.join(", ");
-    status = await api.status();
-    saveNotice = "Сохранено";
-    setTimeout(() => {
-      if (saveNotice === "Сохранено") saveNotice = null;
-    }, 2000);
-  } catch (e) {
-    error = String(e);
-  } finally {
-    saving = false;
-  }
-}
-
-function toggleList(list: string[], id: string, add: boolean): string[] {
-  const set = new Set(list);
-  if (add) set.add(id);
-  else set.delete(id);
-  return [...set];
-}
-
-function setEngineEnabled(id: string, enabled: boolean) {
-  if (!settings) return;
-  persist({
-    ...settings,
-    disabledEngines: toggleList(settings.disabledEngines, id, !enabled),
+function syncTheme(s: Settings | null, st: AppStatus | null) {
+  applyTheme(s?.theme ?? "system", {
+    accentHex: st?.accentHex ?? null,
+    accentLightHex: st?.accentLightHex ?? null,
+    supportsMica: st?.supportsMica ?? false,
   });
 }
 
-function setEngineBrowserOnly(id: string, browserOnly: boolean) {
-  if (!settings) return;
-  persist({
-    ...settings,
-    browserOnlyEngines: toggleList(settings.browserOnlyEngines, id, browserOnly),
+function hydrateFromSettings(s: Settings) {
+  settings = s;
+  if (!capturingHotkey) {
+    hotkeyDraft = s.hotkey;
+  }
+  ocrLanguagesText = s.ocrLanguages.join(", ");
+  syncTheme(s, status);
+}
+
+async function load() {
+  loading = true;
+  error = null;
+  try {
+    const [st, eng, s] = await Promise.all([api.status(), api.engines(), api.settings()]);
+    status = st;
+    engines = eng;
+    hydrateFromSettings(s);
+  } catch (e) {
+    error = String(e);
+  } finally {
+    loading = false;
+  }
+}
+
+onMount(() => {
+  let disposed = false;
+  let unlistenSettings: (() => void) | undefined;
+
+  void (async () => {
+    const u = await listen<Settings>("settings:changed", (ev) => {
+      if (!disposed) {
+        hydrateFromSettings(ev.payload);
+      }
+    });
+    if (disposed) {
+      u();
+      return;
+    }
+    unlistenSettings = u;
+    await load();
+  })();
+
+  return () => {
+    disposed = true;
+    unlistenSettings?.();
+    if (capturingHotkey) {
+      void api.hotkeyResume();
+    }
+    if (saveTimer) clearTimeout(saveTimer);
+    if (cmdTimer) clearTimeout(cmdTimer);
+    if (waylandTimer) clearTimeout(waylandTimer);
+  };
+});
+
+function showSaveToast(message: string) {
+  saveNotice = message;
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveNotice = null;
+    saveTimer = null;
+  }, 1800);
+}
+
+function persist(mutate: (next: Settings) => void) {
+  persistQueue = persistQueue.then(async () => {
+    if (!settings) return;
+    const candidate = structuredClone(settings);
+    mutate(candidate);
+    saving = true;
+    error = null;
+    try {
+      const saved = await api.setSettings(candidate);
+      hydrateFromSettings(saved);
+      status = await api.status();
+      syncTheme(saved, status);
+      showSaveToast("Сохранено");
+    } catch (e) {
+      error = String(e);
+      if (settings && !capturingHotkey) {
+        hotkeyDraft = settings.hotkey;
+      }
+    } finally {
+      saving = false;
+    }
+  });
+  return persistQueue;
+}
+
+const orderedEngines = $derived.by(() => {
+  if (!settings) return [];
+  const byId = new Map(engines.map((e) => [e.id, e]));
+  const out: EngineSpec[] = [];
+  for (const id of settings.engineOrder) {
+    const spec = byId.get(id);
+    if (spec) {
+      out.push(spec);
+      byId.delete(id);
+    }
+  }
+  for (const spec of byId.values()) out.push(spec);
+  return out;
+});
+
+const enabledIndexById = $derived.by(() => {
+  const map = new Map<string, number>();
+  if (!settings) return map;
+  let idx = 1;
+  for (const spec of orderedEngines) {
+    if (!settings.disabledEngines.includes(spec.id)) {
+      if (idx <= 9) map.set(spec.id, idx);
+      idx += 1;
+    }
+  }
+  return map;
+});
+
+const enabledEngineCount = $derived.by(() => {
+  if (!settings) return 0;
+  return orderedEngines.filter((e) => !settings?.disabledEngines.includes(e.id)).length;
+});
+
+const ocrDiag = $derived.by(() =>
+  analyzeOcrLanguages(settings?.ocrLanguages ?? [], status?.ocrLanguages ?? []),
+);
+
+function isDrawerOnlyEngine(spec: EngineSpec): boolean {
+  return spec.strategies.every((s) => s.type === "inject_file_input");
+}
+
+function describeEngine(spec: EngineSpec): string {
+  if (isDrawerOnlyEngine(spec)) {
+    return "Только встроенная панель";
+  }
+  if (spec.strategies.some((s) => s.type === "native_post")) {
+    return "Прямая отправка · панель и браузер";
+  }
+  return "Веб-передача · панель и браузер";
+}
+
+function toggleEngine(id: string) {
+  void persist((s) => {
+    const set = new Set(s.disabledEngines);
+    if (set.has(id)) set.delete(id);
+    else set.add(id);
+    s.disabledEngines = [...set];
+  });
+}
+
+function toggleBrowserOnly(id: string) {
+  void persist((s) => {
+    const set = new Set(s.browserOnlyEngines);
+    if (set.has(id)) set.delete(id);
+    else set.add(id);
+    s.browserOnlyEngines = [...set];
   });
 }
 
 function moveEngine(id: string, delta: -1 | 1) {
-  if (!settings) return;
   const order = orderedEngines.map((e) => e.id);
-  const idx = order.indexOf(id);
-  const nextIdx = idx + delta;
-  const cur = order[idx];
-  const other = order[nextIdx];
-  if (idx < 0 || nextIdx < 0 || cur === undefined || other === undefined) return;
-  order[idx] = other;
-  order[nextIdx] = cur;
-  persist({ ...settings, engineOrder: order });
+  const i = order.indexOf(id);
+  const j = i + delta;
+  if (i < 0 || j < 0 || j >= order.length) return;
+  const a = order[i];
+  const b = order[j];
+  if (a === undefined || b === undefined) return;
+  order[i] = b;
+  order[j] = a;
+  void persist((s) => {
+    s.engineOrder = order;
+  });
 }
 
-function formatKeyEvent(e: KeyboardEvent): string | null {
-  if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return null;
-  const mods: string[] = [];
-  if (e.ctrlKey) mods.push("Ctrl");
-  if (e.altKey) mods.push("Alt");
-  if (e.shiftKey) mods.push("Shift");
-  if (e.metaKey) mods.push("Super");
-
-  let key = e.key;
-  if (key === " ") key = "Space";
-  else if (key.length === 1 && /^[a-z0-9]$/i.test(key)) key = key.toUpperCase();
-  else if (/^F([1-9]|1[0-9]|2[0-4])$/i.test(key)) key = key.toUpperCase();
-  else if (
-    !["PrintScreen", "Insert", "Delete", "Home", "End", "PageUp", "PageDown", "Pause"].includes(key)
-  ) {
-    return null;
+async function startHotkeyCapture() {
+  if (capturingHotkey) {
+    await cancelHotkeyCapture();
+    return;
   }
-  return [...mods, key].join("+");
+  hotkeyHint = null;
+  hotkeyPreview = "Нажмите сочетание…";
+  capturingHotkey = true;
+  await api.hotkeyPause();
+  await tick();
+  hotkeyInputEl?.focus();
+}
+
+async function cancelHotkeyCapture() {
+  if (!capturingHotkey) return;
+  capturingHotkey = false;
+  hotkeyPreview = null;
+  hotkeyHint = null;
+  if (settings) {
+    hotkeyDraft = settings.hotkey;
+  }
+  await api.hotkeyResume();
 }
 
 function onHotkeyKeydown(e: KeyboardEvent) {
-  if (!capturingHotkey || !settings) return;
+  if (!capturingHotkey) return;
   e.preventDefault();
   e.stopPropagation();
-  if (e.key === "Escape") {
-    capturingHotkey = false;
+
+  if (e.code === "Escape") {
+    void cancelHotkeyCapture();
     return;
   }
-  const combo = formatKeyEvent(e);
-  if (combo) {
-    capturingHotkey = false;
-    settings = { ...settings, hotkey: combo };
-    persist(settings);
+
+  const parsed = formatHotkeyEvent(e);
+  if (parsed.kind === "modifier-only") {
+    hotkeyPreview = parsed.preview;
+    hotkeyHint = null;
+    return;
   }
+  if (parsed.kind === "invalid") {
+    hotkeyPreview = formatLiveModifiers(e);
+    hotkeyHint = parsed.reason;
+    return;
+  }
+
+  capturingHotkey = false;
+  hotkeyPreview = null;
+  hotkeyHint = null;
+  hotkeyDraft = parsed.combo;
+  void persist((s) => {
+    s.hotkey = parsed.combo;
+  });
+}
+
+function onHotkeyKeyup(e: KeyboardEvent) {
+  if (!capturingHotkey) return;
+  hotkeyPreview = formatLiveModifiers(e);
+}
+
+function commitHotkeyDraft() {
+  if (capturingHotkey) return;
+  const trimmed = hotkeyDraft.trim();
+  if (!trimmed || !settings || trimmed === settings.hotkey) return;
+  void persist((s) => {
+    s.hotkey = trimmed;
+  });
 }
 
 function commitOcrLanguages() {
   if (!settings) return;
-  const parsed = ocrLangsInput
-    .split(/[\s,;]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (parsed.length === 0) return;
-  persist({ ...settings, ocrLanguages: parsed });
+  const parsed = parseLanguageList(ocrLanguagesText);
+  if (parsed.length === 0) {
+    ocrNotice = "Укажите хотя бы один код языка (например: ru, en).";
+    ocrLanguagesText = settings.ocrLanguages.join(", ");
+    return;
+  }
+  ocrNotice = null;
+  if (parsed.join(",") === settings.ocrLanguages.join(",")) return;
+  void persist((s) => {
+    s.ocrLanguages = parsed;
+  });
 }
 
-load();
+async function refreshOcrLanguages() {
+  checkingOcr = true;
+  try {
+    const langs = await api.availableOcrLanguages();
+    if (status) {
+      status = { ...status, ocrLanguages: langs };
+    }
+    showSaveToast(`Найдено языков OCR: ${langs.length}`);
+  } catch (e) {
+    error = String(e);
+  } finally {
+    checkingOcr = false;
+  }
+}
+
+async function copyInstallCmd() {
+  try {
+    await api.copyText(WINDOWS_RU_OCR_CMD);
+    copiedCmd = true;
+    if (cmdTimer) clearTimeout(cmdTimer);
+    cmdTimer = setTimeout(() => {
+      copiedCmd = false;
+      cmdTimer = null;
+    }, 1800);
+  } catch (e) {
+    error = String(e);
+  }
+}
+
+async function copyWaylandCmd() {
+  try {
+    await api.copyText("visual-search capture");
+    copiedWayland = true;
+    if (waylandTimer) clearTimeout(waylandTimer);
+    waylandTimer = setTimeout(() => {
+      copiedWayland = false;
+      waylandTimer = null;
+    }, 1800);
+  } catch (e) {
+    error = String(e);
+  }
+}
+
+function resetDefaults() {
+  void persist((s) => {
+    Object.assign(s, structuredClone(DEFAULT_SETTINGS));
+  });
+}
+
+function isRequestedTag(tag: string): boolean {
+  const p = primarySubtag(tag);
+  return (settings?.ocrLanguages ?? []).some((req) => primarySubtag(req) === p);
+}
 </script>
 
-<main>
-  <header>
-    <div>
-      <h1>Visual Search</h1>
-      {#if status}<span class="muted">v{status.version} · {status.session}</span>{/if}
+<div class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6">
+          <path d="M3 7V4.5A1.5 1.5 0 0 1 4.5 3H7M13 3h2.5A1.5 1.5 0 0 1 17 4.5V7M17 13v2.5a1.5 1.5 0 0 1-1.5 1.5H13M7 17H4.5A1.5 1.5 0 0 1 3 15.5V13" stroke-linecap="round" />
+          <circle cx="9.5" cy="9.5" r="3" />
+          <path d="m11.8 11.8 2.2 2.2" stroke-linecap="round" />
+        </svg>
+      </div>
+      <div>
+        <h1 class="type-title">Visual Search</h1>
+        {#if status}
+          <p class="type-caption">
+            v{status.version} · {status.session}{#if status.supportsMica} · Mica{/if}
+          </p>
+        {/if}
+      </div>
     </div>
-    <div class="header-actions">
-      {#if saveNotice}<span class="badge-ok">{saveNotice}</span>{/if}
-      <button type="button" class="primary" onclick={() => api.triggerCapture()}>
-        Выделить область{settings ? ` (${settings.hotkey})` : ""}
+    <div class="topbar-actions">
+      {#if saveNotice}
+        <span class="save-pill">{saveNotice}</span>
+      {/if}
+      <button
+        class="fluent-btn-accent"
+        type="button"
+        disabled={loading}
+        onclick={() => void api.triggerCapture()}
+      >
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <rect x="2.5" y="2.5" width="11" height="11" rx="2" stroke-dasharray="3 2" />
+        </svg>
+        <span>Выделить область</span>
+        {#if settings}
+          <kbd class="kbd-badge">{settings.hotkey}</kbd>
+        {/if}
       </button>
     </div>
   </header>
 
-  {#if error}
-    <p class="error">{error}</p>
-  {/if}
-
-  {#if status && settings}
-    <section class="card">
-      <h2>Горячая клавиша и система</h2>
-      <div class="row">
-        <div class="hotkey-controls">
-          <input
-            id="hotkey-input"
-            type="text"
-            aria-label="Горячая клавиша"
-            bind:value={settings.hotkey}
-            readonly={capturingHotkey}
-            onkeydown={onHotkeyKeydown}
-            placeholder="Alt+S"
-          />
-          <button
-            type="button"
-            class="secondary"
-            onclick={() => {
-              capturingHotkey = !capturingHotkey;
-            }}
-          >
-            {capturingHotkey ? "Нажмите клавиши…" : "Записать"}
-          </button>
-          <button type="button" class="secondary" disabled={saving} onclick={() => settings && persist(settings)}>
-            Применить
-          </button>
-        </div>
-        <span class="muted">{status.hotkey === "external_only" ? "Через системный шорткат" : "Системная"}</span>
-      </div>
-      {#if status.hotkeyError}<p class="error">{status.hotkeyError}</p>{/if}
-      <p class="muted">
-        Захват: {status.capture.backend}{status.capture.silent ? "" : " (может спросить разрешение)"}
-      </p>
-      <p class="muted">OCR: {status.ocrEngines.length ? status.ocrEngines.join(", ") : "не найден"}</p>
-      <label class="checkbox-row" for="autostart-toggle">
-        <input
-          id="autostart-toggle"
-          type="checkbox"
-          checked={settings.launchAtLogin}
-          onchange={(e) =>
-            settings && persist({ ...settings, launchAtLogin: e.currentTarget.checked })}
-        />
-        <span>Запускать свернутым в трей при входе в систему</span>
-      </label>
-    </section>
-
-    <section class="card">
-      <h2>Где открывать результаты</h2>
-      <div class="segmented">
-        <button
-          type="button"
-          class:active={settings.resultMode === "browser"}
-          onclick={() => settings && persist({ ...settings, resultMode: "browser" })}
-        >
-          Системный браузер
-        </button>
-        <button
-          type="button"
-          class:active={settings.resultMode === "drawer"}
-          onclick={() => settings && persist({ ...settings, resultMode: "drawer" })}
-        >
-          Встроенная панель
+  <main class="content">
+    {#if error}
+      <div class="fluent-infobar" data-severity="error" role="alert">
+        <span>{error}</span>
+        <button class="fluent-icon-btn" type="button" aria-label="Скрыть ошибку" onclick={() => (error = null)}>
+          ✕
         </button>
       </div>
-      {#if settings.resultMode === "drawer"}
-        <div class="row spaced">
-          <span class="muted">Профиль встроенной панели</span>
-          <select
-            aria-label="Профиль встроенной панели"
-            value={settings.webviewProfile}
-            onchange={(e) =>
-              settings &&
-              persist({
-                ...settings,
-                webviewProfile: e.currentTarget.value as Settings["webviewProfile"],
-              })}
-          >
-            <option value="persistent">Постоянный (меньше капч)</option>
-            <option value="ephemeral">Очищать при закрытии</option>
-          </select>
-        </div>
-      {/if}
-    </section>
+    {/if}
 
-    <section class="card">
-      <h2>Поисковики</h2>
-      <ul class="engines">
-        {#each orderedEngines as engine, i (engine.id)}
-          {@const enabled = !settings.disabledEngines.includes(engine.id)}
-          {@const browserOnly = settings.browserOnlyEngines.includes(engine.id)}
-          <li>
-            <div class="engine-main">
+    {#if loading && !settings}
+      <div class="loading-box">
+        <div class="fluent-progress"><div class="fluent-progress-bar"></div></div>
+        <p class="type-caption">Загрузка параметров…</p>
+      </div>
+    {:else if !settings}
+      <div class="fluent-infobar" data-severity="warning">
+        <span>Не удалось загрузить настройки приложения.</span>
+        <button class="fluent-btn" type="button" onclick={() => void load()}>Повторить</button>
+      </div>
+    {:else}
+      <!-- Section 1: Capture & Appearance -->
+      <section class="group">
+        <h2 class="type-subtitle group-title">Захват и оформление</h2>
+
+        <div class="settings-card">
+          <div class="settings-card-main">
+            <svg class="settings-card-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <rect x="2.5" y="4.5" width="15" height="11" rx="2" />
+              <path d="M5.5 8.5h2M9 8.5h2M12.5 8.5h2M6 12h8" stroke-linecap="round" />
+            </svg>
+            <div class="settings-card-text">
+              <label class="type-body-strong" for="hotkey-input">Горячая клавиша</label>
+              <span class="type-caption">
+                {#if capturingHotkey}
+                  {hotkeyPreview ?? "Нажмите сочетание…"} (Esc — отмена)
+                {:else}
+                  Вызов оверлея выделения из любого приложения
+                {/if}
+              </span>
+              {#if hotkeyHint}
+                <span class="inline-warn">{hotkeyHint}</span>
+              {/if}
+            </div>
+          </div>
+          <div class="settings-card-control">
+            <input
+              bind:this={hotkeyInputEl}
+              id="hotkey-input"
+              class="fluent-input hotkey-input"
+              value={capturingHotkey ? (hotkeyPreview ?? "Нажмите…") : hotkeyDraft}
+              readonly={capturingHotkey}
+              oninput={(e) => {
+                if (!capturingHotkey) hotkeyDraft = (e.currentTarget as HTMLInputElement).value;
+              }}
+              onkeydown={onHotkeyKeydown}
+              onkeyup={onHotkeyKeyup}
+              onblur={() => {
+                if (capturingHotkey) void cancelHotkeyCapture();
+                else commitHotkeyDraft();
+              }}
+            />
+            <button
+              class={capturingHotkey ? "fluent-btn-accent" : "fluent-btn"}
+              type="button"
+              onmousedown={(e) => e.preventDefault()}
+              onclick={() => void startHotkeyCapture()}
+            >
+              {capturingHotkey ? "Отмена" : "Записать"}
+            </button>
+            {#if !capturingHotkey && hotkeyDraft.trim() !== settings.hotkey}
+              <button
+                class="fluent-btn"
+                type="button"
+                disabled={saving}
+                onclick={commitHotkeyDraft}
+              >
+                Применить
+              </button>
+            {/if}
+          </div>
+        </div>
+
+        {#if status?.hotkey === "external_only"}
+          <div class="fluent-infobar" data-severity="info">
+            <div>
+              В Wayland глобальные хоткеи назначаются в настройках системы — привяжите команду
+              <code>visual-search capture</code>.
+            </div>
+            <button class="fluent-btn" type="button" onclick={() => void copyWaylandCmd()}>
+              {copiedWayland ? "Скопировано" : "Копировать"}
+            </button>
+          </div>
+        {:else if status?.hotkeyError}
+          <div class="fluent-infobar" data-severity="warning">
+            <span>{status.hotkeyError}</span>
+          </div>
+        {/if}
+
+        <div class="settings-card">
+          <div class="settings-card-main">
+            <svg class="settings-card-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <circle cx="10" cy="10" r="6.5" />
+              <path d="M10 3.5a6.5 6.5 0 0 0 0 13V3.5Z" fill="currentColor" stroke="none" />
+            </svg>
+            <div class="settings-card-text">
+              <label class="type-body-strong" for="theme-select">Тема оформления</label>
+              <span class="type-caption">
+                Синхронизируется с темой Windows 11 и эффектом Mica
+              </span>
+            </div>
+          </div>
+          <div class="settings-card-control">
+            <select
+              id="theme-select"
+              class="fluent-select"
+              value={settings.theme}
+              onchange={(e) => {
+                const value = (e.currentTarget as HTMLSelectElement).value as ThemePreference;
+                void persist((s) => {
+                  s.theme = value;
+                });
+              }}
+            >
+              <option value="system">Как в системе</option>
+              <option value="dark">Тёмная</option>
+              <option value="light">Светлая</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="settings-card">
+          <div class="settings-card-main">
+            <svg class="settings-card-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <rect x="2.5" y="3.5" width="15" height="13" rx="2" />
+              <path d="M11.5 3.5v13" />
+            </svg>
+            <div class="settings-card-text">
+              <label class="type-body-strong" for="result-mode">Открывать результаты</label>
+              <span class="type-caption">
+                Встроенная панель позволяет переключать поисковики без повторного захвата
+              </span>
+            </div>
+          </div>
+          <div class="settings-card-control">
+            <select
+              id="result-mode"
+              class="fluent-select"
+              value={settings.resultMode}
+              onchange={(e) => {
+                const mode = (e.currentTarget as HTMLSelectElement).value as ResultMode;
+                void persist((s) => {
+                  s.resultMode = mode;
+                });
+              }}
+            >
+              <option value="drawer">Встроенная панель</option>
+              <option value="browser">Браузер по умолчанию</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="settings-card">
+          <div class="settings-card-main">
+            <svg class="settings-card-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M10 2.8 4 5.2v4.3c0 3.7 2.5 6.8 6 7.7 3.5-.9 6-4 6-7.7V5.2l-6-2.4Z" />
+            </svg>
+            <div class="settings-card-text">
+              <label class="type-body-strong" for="webview-profile">Профиль встроенной панели</label>
+              <span class="type-caption">
+                Общий профиль хранит вход и меньше показывает капчу; применяется к новым вкладкам
+              </span>
+            </div>
+          </div>
+          <div class="settings-card-control">
+            <select
+              id="webview-profile"
+              class="fluent-select"
+              value={settings.webviewProfile}
+              onchange={(e) => {
+                const prof = (e.currentTarget as HTMLSelectElement).value as WebviewProfile;
+                void persist((s) => {
+                  s.webviewProfile = prof;
+                });
+              }}
+            >
+              <option value="persistent">Общий (меньше капчи)</option>
+              <option value="ephemeral">Одноразовый (без истории)</option>
+            </select>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 2: Search Engines -->
+      <section class="group">
+        <div class="group-header">
+          <h2 class="type-subtitle group-title">Поисковики</h2>
+          <span class="type-caption">Порядок задаёт клавиши 1–9 на панели действий</span>
+        </div>
+
+        {#if enabledEngineCount === 0}
+          <div class="fluent-infobar" data-severity="warning">
+            <span>Все поисковики отключены — на панели оверлея останутся только Копировать, OCR и Перевод.</span>
+          </div>
+        {/if}
+
+        <div class="engine-list">
+          {#each orderedEngines as spec, i (spec.id)}
+            {@const enabled = !settings.disabledEngines.includes(spec.id)}
+            {@const drawerOnly = isDrawerOnlyEngine(spec)}
+            {@const browserOnly = settings.browserOnlyEngines.includes(spec.id)}
+            {@const shortcutIdx = enabledIndexById.get(spec.id)}
+            <div class="engine-card" class:disabled={!enabled}>
+              <div class="engine-left">
+                <label class="fluent-switch" aria-label={`Включить ${spec.name}`}>
+                  <input
+                    type="checkbox"
+                    checked={enabled}
+                    onchange={() => toggleEngine(spec.id)}
+                  />
+                  <span class="fluent-switch-track"><span class="fluent-switch-thumb"></span></span>
+                </label>
+
+                <div class="engine-meta">
+                  <div class="engine-title-row">
+                    <span class="type-body-strong">{spec.name}</span>
+                    {#if shortcutIdx !== undefined}
+                      <kbd class="kbd-badge" title={`Клавиша ${shortcutIdx} на оверлее`}>
+                        {shortcutIdx}
+                      </kbd>
+                    {/if}
+                  </div>
+                  <span class="type-caption">{describeEngine(spec)}</span>
+                </div>
+              </div>
+
+              <div class="engine-actions">
+                <button
+                  type="button"
+                  class="browser-pill"
+                  class:active={browserOnly && !drawerOnly}
+                  disabled={drawerOnly || settings.resultMode === "browser"}
+                  title={
+                    drawerOnly
+                      ? "Этот поисковик работает только во встроенной панели"
+                      : settings.resultMode === "browser"
+                        ? "Уже выбран режим браузера для всех поисковиков"
+                        : "Всегда открывать этот поисковик в системном браузере"
+                  }
+                  onclick={() => toggleBrowserOnly(spec.id)}
+                >
+                  В браузер
+                </button>
+                <button
+                  class="fluent-icon-btn"
+                  type="button"
+                  disabled={i === 0}
+                  aria-label={`Поднять ${spec.name} выше`}
+                  title="Выше"
+                  onclick={() => moveEngine(spec.id, -1)}
+                >
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                    <path d="M4 10l4-4 4 4" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </button>
+                <button
+                  class="fluent-icon-btn"
+                  type="button"
+                  disabled={i === orderedEngines.length - 1}
+                  aria-label={`Опустить ${spec.name} ниже`}
+                  title="Ниже"
+                  onclick={() => moveEngine(spec.id, 1)}
+                >
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                    <path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          {/each}
+        </div>
+      </section>
+
+      <!-- Section 3: OCR & Translation -->
+      <section class="group">
+        <h2 class="type-subtitle group-title">Распознавание текста (OCR) и перевод</h2>
+
+        <div class="settings-card card-stack">
+          <div class="card-top-row">
+            <div class="settings-card-main">
+              <svg class="settings-card-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <path d="M4 5.5h12M10 5.5v9M6.5 14.5h7" stroke-linecap="round" />
+              </svg>
+              <div class="settings-card-text">
+                <label class="type-body-strong" for="ocr-langs">Языки OCR</label>
+                <span class="type-caption">Коды BCP-47 в порядке приоритета, например: ru, en</span>
+              </div>
+            </div>
+            <div class="settings-card-control">
               <input
-                id={`eng-${engine.id}`}
-                type="checkbox"
-                checked={enabled}
-                onchange={(e) => setEngineEnabled(engine.id, e.currentTarget.checked)}
+                id="ocr-langs"
+                class="fluent-input langs-input"
+                bind:value={ocrLanguagesText}
+                placeholder="ru, en"
+                onkeydown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    commitOcrLanguages();
+                  }
+                }}
+                onblur={commitOcrLanguages}
               />
-              <label for={`eng-${engine.id}`}>{engine.name}</label>
-              <span class="muted strategy">{engine.strategies.map((s) => s.type).join(" → ")}</span>
-            </div>
-            <div class="engine-controls">
-              <label class="mini-check" title="Открывать в системном браузере даже в режиме панели">
-                <input
-                  type="checkbox"
-                  checked={browserOnly}
-                  onchange={(e) => setEngineBrowserOnly(engine.id, e.currentTarget.checked)}
-                />
-                <span>В браузер</span>
-              </label>
               <button
+                class="fluent-btn"
                 type="button"
-                class="icon-btn"
-                disabled={i === 0}
-                onclick={() => moveEngine(engine.id, -1)}
-                title="Выше"
+                disabled={checkingOcr}
+                onclick={() => void refreshOcrLanguages()}
               >
-                ↑
-              </button>
-              <button
-                type="button"
-                class="icon-btn"
-                disabled={i === orderedEngines.length - 1}
-                onclick={() => moveEngine(engine.id, 1)}
-                title="Ниже"
-              >
-                ↓
+                {checkingOcr ? "…" : "Проверить"}
               </button>
             </div>
-          </li>
-        {/each}
-      </ul>
-    </section>
+          </div>
 
-    <section class="card">
-      <h2>Распознавание текста (OCR) и перевод</h2>
-      <div class="grid-form">
-        <label for="ocr-langs">Языки OCR</label>
-        <div class="inline-field">
-          <input
-            id="ocr-langs"
-            type="text"
-            bind:value={ocrLangsInput}
-            placeholder="ru, en"
-          />
-          <button type="button" class="secondary" onclick={commitOcrLanguages}>ОК</button>
+          {#if ocrNotice}
+            <div class="inline-warn">{ocrNotice}</div>
+          {/if}
+
+          <div class="ocr-chips-row">
+            <span class="type-caption">
+              Установлено в системе ({status?.ocrEngines[0] ?? "OCR не найден"}):
+            </span>
+            {#if (status?.ocrLanguages.length ?? 0) === 0}
+              <span class="lang-chip missing">Нет установленных пакетов OCR</span>
+            {:else}
+              {#each status?.ocrLanguages ?? [] as tag (tag)}
+                <span class="lang-chip" class:matched={isRequestedTag(tag)}>{tag}</span>
+              {/each}
+            {/if}
+            {#each ocrDiag.missing as miss (miss)}
+              <span class="lang-chip missing" title="Не найден в системе">
+                {miss} — отсутствует
+              </span>
+            {/each}
+          </div>
         </div>
 
-        <label for="translate-provider">Переводчик</label>
-        <select
-          id="translate-provider"
-          value={settings.translateProvider}
-          onchange={(e) =>
-            settings &&
-            persist({
-              ...settings,
-              translateProvider: e.currentTarget.value as TranslateProvider,
-            })}
-        >
-          <option value="google">Google Translate</option>
-          <option value="yandex">Яндекс Переводчик</option>
-          <option value="deepl">DeepL</option>
-        </select>
+        {#if ocrDiag.russianMissing && status?.platform === "windows"}
+          <div class="fluent-infobar" data-severity="warning">
+            <div class="infobar-body">
+              <strong>Русский пакет OCR (ru-RU) не установлен в Windows</strong>
+              <p class="type-caption">
+                Откройте Параметры Windows → Время и язык → Язык и регион и включите
+                «Оптическое распознавание символов» для русского языка, или установите его через PowerShell.
+              </p>
+              <code class="cmd-preview">{WINDOWS_RU_OCR_CMD}</code>
+            </div>
+            <div class="infobar-actions">
+              <button
+                class="fluent-btn-accent"
+                type="button"
+                onclick={() => void api.openLanguageSettings()}
+              >
+                Параметры языка
+              </button>
+              <button
+                class="fluent-btn"
+                type="button"
+                onclick={() => void copyInstallCmd()}
+              >
+                {copiedCmd ? "Скопировано" : "Копировать команду"}
+              </button>
+            </div>
+          </div>
+        {/if}
 
-        <label for="translate-target">Язык перевода</label>
-        <input
-          id="translate-target"
-          type="text"
-          value={settings.translateTarget}
-          onchange={(e) =>
-            settings && persist({ ...settings, translateTarget: e.currentTarget.value.trim() || "ru" })}
-        />
-      </div>
-      <label class="checkbox-row spaced" for="copy-ocr">
-        <input
-          id="copy-ocr"
-          type="checkbox"
-          checked={settings.copyOcrText}
-          onchange={(e) =>
-            settings && persist({ ...settings, copyOcrText: e.currentTarget.checked })}
-        />
-        <span>Сразу копировать распознанный текст в буфер обмена</span>
-      </label>
-    </section>
-  {/if}
-</main>
+        <div class="settings-card">
+          <div class="settings-card-main">
+            <svg class="settings-card-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <rect x="6" y="5" width="9.5" height="11.5" rx="1.6" />
+              <path d="M4.5 13V4.5A1.5 1.5 0 0 1 6 3h7" stroke-linecap="round" />
+            </svg>
+            <div class="settings-card-text">
+              <span class="type-body-strong">Автокопирование распознанного текста</span>
+              <span class="type-caption">Сразу помещать текст в буфер обмена после OCR</span>
+            </div>
+          </div>
+          <div class="settings-card-control">
+            <label class="fluent-switch">
+              <input
+                type="checkbox"
+                checked={settings.copyOcrText}
+                onchange={(e) => {
+                  const checked = (e.currentTarget as HTMLInputElement).checked;
+                  void persist((s) => {
+                    s.copyOcrText = checked;
+                  });
+                }}
+              />
+              <span class="fluent-switch-track"><span class="fluent-switch-thumb"></span></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="settings-card">
+          <div class="settings-card-main">
+            <svg class="settings-card-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M3.5 5.5h8M7.5 3.5v2M5 5.5c.6 3 2.5 5.2 5.2 6.4M9.5 5.5c-.5 2.4-2 4.6-4.5 6" stroke-linecap="round" />
+              <path d="m11.5 16 2.8-6.5L17 16M12.3 14h3.9" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <div class="settings-card-text">
+              <span class="type-body-strong">Переводчик и язык перевода</span>
+              <span class="type-caption">Сервис, открываемый при выборе «Перевести»</span>
+            </div>
+          </div>
+          <div class="settings-card-control">
+            <select
+              aria-label="Сервис перевода"
+              class="fluent-select"
+              value={settings.translateProvider}
+              onchange={(e) => {
+                const provider = (e.currentTarget as HTMLSelectElement).value as TranslateProvider;
+                void persist((s) => {
+                  s.translateProvider = provider;
+                });
+              }}
+            >
+              <option value="yandex">Яндекс Переводчик</option>
+              <option value="google">Google Переводчик</option>
+              <option value="deepl">DeepL</option>
+            </select>
+            <select
+              aria-label="Язык перевода"
+              class="fluent-select"
+              value={settings.translateTarget}
+              onchange={(e) => {
+                const target = (e.currentTarget as HTMLSelectElement).value;
+                void persist((s) => {
+                  s.translateTarget = target;
+                });
+              }}
+            >
+              {#each COMMON_TARGET_LANGS as lang (lang.code)}
+                <option value={lang.code}>{lang.label}</option>
+              {/each}
+              {#if !COMMON_TARGET_LANGS.some((l) => l.code === settings?.translateTarget)}
+                <option value={settings.translateTarget}>{settings.translateTarget}</option>
+              {/if}
+            </select>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 4: System -->
+      <section class="group">
+        <h2 class="type-subtitle group-title">Система</h2>
+
+        <div class="settings-card">
+          <div class="settings-card-main">
+            <svg class="settings-card-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M10 3v6.5M6.2 5.4a6 6 0 1 0 7.6 0" stroke-linecap="round" />
+            </svg>
+            <div class="settings-card-text">
+              <span class="type-body-strong">Запуск вместе с системой</span>
+              <span class="type-caption">Фоновый старт в трее без показа окна настроек</span>
+            </div>
+          </div>
+          <div class="settings-card-control">
+            <label class="fluent-switch">
+              <input
+                type="checkbox"
+                checked={settings.launchAtLogin}
+                onchange={(e) => {
+                  const checked = (e.currentTarget as HTMLInputElement).checked;
+                  void persist((s) => {
+                    s.launchAtLogin = checked;
+                  });
+                }}
+              />
+              <span class="fluent-switch-track"><span class="fluent-switch-thumb"></span></span>
+            </label>
+          </div>
+        </div>
+
+        <footer class="footer">
+          <span class="type-caption">
+            Закрытие окна сворачивает приложение в трей. Буферы снимка хранятся только в RAM.
+          </span>
+          <button
+            class="fluent-btn-subtle"
+            type="button"
+            disabled={saving}
+            onclick={resetDefaults}
+          >
+            Сбросить по умолчанию
+          </button>
+        </footer>
+      </section>
+    {/if}
+  </main>
+</div>
 
 <style>
-  main {
-    max-width: 680px;
-    margin: 0 auto;
-    padding: 20px 24px 32px;
-    display: grid;
-    gap: 14px;
+  .shell {
+    min-height: 100vh;
+    background: var(--bg-mica-tint);
+    display: flex;
+    flex-direction: column;
   }
-  header {
+
+  :root[data-material="solid"] .shell {
+    background: var(--bg-solid);
+  }
+
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 14px 24px;
+    border-bottom: 1px solid var(--divider);
+    background: var(--bg-mica-tint);
+    backdrop-filter: blur(20px);
+  }
+
+  :root[data-material="solid"] .topbar {
+    background: var(--bg-solid);
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .brand-mark {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--radius-md);
+    display: grid;
+    place-items: center;
+    background: var(--accent);
+    color: var(--text-on-accent);
+  }
+
+  .brand p {
+    margin: 0;
+  }
+
+  .topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .save-pill {
+    font-size: 12px;
+    line-height: 16px;
+    padding: 4px 10px;
+    border-radius: var(--radius-pill);
+    background: var(--success-bg);
+    border: 1px solid var(--success-border);
+    color: var(--success-fg);
+  }
+
+  .content {
+    width: 100%;
+    max-width: 720px;
+    margin: 0 auto;
+    padding: 18px 24px 28px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  .loading-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 16px 0;
+  }
+
+  .group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .group-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .group-title {
+    padding-left: 2px;
+  }
+
+  .hotkey-input {
+    width: 148px;
+    font-weight: 500;
+  }
+
+  .langs-input {
+    width: 140px;
+  }
+
+  .card-stack {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .card-top-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+
+  .ocr-chips-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-left: 32px;
+  }
+
+  .lang-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    font-size: 11px;
+    line-height: 16px;
+    font-weight: 500;
+    background: var(--control-bg);
+    border: 1px solid var(--stroke-control);
+    color: var(--fg-secondary);
+  }
+
+  .lang-chip.matched {
+    background: var(--success-bg);
+    border-color: var(--success-border);
+    color: var(--success-fg);
+  }
+
+  .lang-chip.missing {
+    background: var(--warn-bg);
+    border-color: var(--warn-border);
+    color: var(--warn-fg);
+  }
+
+  .inline-warn {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--warn-fg);
+    padding-left: 32px;
+  }
+
+  .settings-card-text .inline-warn {
+    padding-left: 0;
+    margin-top: 2px;
+  }
+
+  .infobar-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .infobar-body p {
+    margin: 0;
+  }
+
+  .infobar-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .cmd-preview {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    padding: 5px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--control-bg);
+    border: 1px solid var(--stroke-control);
+    overflow-x: auto;
+    user-select: all;
+  }
+
+  .engine-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .engine-card {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
+    padding: 10px 14px;
+    border-radius: var(--radius-md);
+    background: var(--card-bg);
+    border: 1px solid var(--stroke-surface);
+    transition:
+      background-color 120ms var(--ease-fluent),
+      opacity 120ms var(--ease-fluent);
   }
-  .header-actions {
+
+  .engine-card:hover {
+    background: var(--card-bg-hover);
+  }
+
+  .engine-card.disabled {
+    opacity: 0.56;
+  }
+
+  .engine-left {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 12px;
+    min-width: 0;
   }
-  h1 {
-    margin: 0;
-    font-size: 20px;
+
+  .engine-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
   }
-  h2 {
-    margin: 0 0 10px;
-    font-size: 14px;
+
+  .engine-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .engine-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .browser-pill {
+    font-family: inherit;
+    font-size: 12px;
+    line-height: 16px;
+    padding: 4px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--control-bg);
+    border: 1px solid var(--stroke-control);
+    color: var(--fg-secondary);
+    cursor: pointer;
+    margin-right: 4px;
+    transition:
+      background-color 120ms var(--ease-fluent),
+      border-color 120ms var(--ease-fluent),
+      color 120ms var(--ease-fluent);
+  }
+
+  .browser-pill:hover:not(:disabled) {
+    background: var(--control-bg-hover);
+    color: var(--fg-primary);
+  }
+
+  .browser-pill.active {
+    background: var(--info-bg);
+    border-color: var(--info-border);
+    color: var(--info-fg);
     font-weight: 600;
   }
-  .card {
-    padding: 14px 18px;
-    border-radius: 16px;
-    background: var(--glass);
-    border: 1px solid var(--glass-border);
-    display: grid;
-    gap: 8px;
-  }
-  .row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-  .spaced {
-    margin-top: 4px;
-  }
-  .hotkey-controls {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-  }
-  input[type="text"],
-  select {
-    background: rgba(0, 0, 0, 0.35);
-    color: var(--fg);
-    border: 1px solid var(--glass-border);
-    border-radius: 10px;
-    padding: 6px 10px;
-    font: inherit;
-    font-size: 13px;
-  }
-  button {
-    font: inherit;
-    font-size: 13px;
-    border-radius: 10px;
-    border: 1px solid transparent;
-    padding: 7px 12px;
-    cursor: pointer;
-    color: var(--fg);
-    background: rgba(255, 255, 255, 0.08);
-  }
-  button:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.14);
-  }
-  button:disabled {
+
+  .browser-pill:disabled {
     opacity: 0.4;
-    cursor: default;
+    cursor: not-allowed;
   }
-  button.primary {
-    background: var(--accent);
-    color: #0b0e14;
-    font-weight: 600;
-  }
-  button.primary:hover {
-    background: #a4c6ff;
-  }
-  .segmented {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-  }
-  .segmented button.active {
-    background: rgba(138, 180, 255, 0.18);
-    border-color: var(--accent);
-    color: var(--accent);
-  }
-  .engines {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    gap: 8px;
-  }
-  .engines li {
+
+  .footer {
     display: flex;
+    align-items: center;
     justify-content: space-between;
-    align-items: center;
-    gap: 10px;
-    padding: 6px 8px;
-    border-radius: 10px;
-    background: rgba(0, 0, 0, 0.2);
-  }
-  .engine-main,
-  .engine-controls {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .strategy {
-    font-size: 11px;
-  }
-  .mini-check,
-  .checkbox-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 13px;
-    cursor: pointer;
-  }
-  .mini-check {
-    font-size: 12px;
-    color: var(--muted);
-  }
-  .icon-btn {
-    padding: 4px 8px;
-    font-size: 12px;
-  }
-  .grid-form {
-    display: grid;
-    grid-template-columns: 140px 1fr;
-    gap: 8px 12px;
-    align-items: center;
-    font-size: 13px;
-  }
-  .inline-field {
-    display: flex;
-    gap: 8px;
-  }
-  .inline-field input {
-    flex: 1;
-  }
-  .muted {
-    margin: 0;
-    color: var(--muted);
-    font-size: 12px;
-  }
-  .error {
-    margin: 0;
-    color: #ff9c9c;
-    font-size: 13px;
-  }
-  .badge-ok {
-    font-size: 12px;
-    color: #8ce99a;
+    gap: 12px;
+    padding-top: 8px;
+    border-top: 1px solid var(--divider);
+    flex-wrap: wrap;
   }
 </style>

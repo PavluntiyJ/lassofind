@@ -1,330 +1,914 @@
 <script lang="ts">
-import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { onMount } from "svelte";
-import type { DrawerState, DrawerTab } from "$contracts";
+import type { ActionKind, DrawerState, DrawerTab, EngineSpec, Settings } from "$contracts";
+import { api } from "../lib/api";
+import { applyTheme } from "../lib/theme";
 
-let drawer = $state<DrawerState>({ tabs: [], active: null });
+let drawer = $state<DrawerState>({ tabs: [], active: null, hasLastCapture: false });
+let settings = $state<Settings | null>(null);
+let engines = $state<EngineSpec[]>([]);
+let pickerOpen = $state(false);
+let chromeH = $state(78);
+
 let editableText = $state("");
+let lastSyncedOcrKey = "";
 let copied = $state(false);
 let actionError = $state<string | null>(null);
+let tabsEl = $state<HTMLDivElement | null>(null);
 
-const activeTab = $derived<DrawerTab | null>(
-  drawer.tabs.find((t) => t.id === drawer.active) ?? null,
+let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+const activeTab = $derived<DrawerTab | undefined>(drawer.tabs.find((t) => t.id === drawer.active));
+
+const activeIsEngineView = $derived(
+  activeTab?.content.type === "engine" && activeTab.status.state !== "error",
 );
 
-$effect(() => {
-  if (activeTab?.content.type === "text") {
-    editableText = activeTab.content.text;
-    actionError = null;
+const activeHost = $derived.by(() => {
+  const raw = activeTab?.url;
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.hostname : "";
+  } catch {
+    return "";
   }
 });
 
-function selectTab(id: string) {
-  invoke("drawer_select_tab", { id });
-}
+const textStats = $derived.by(() => {
+  const trimmed = editableText.trim();
+  const words = trimmed ? trimmed.split(/\s+/).length : 0;
+  return { chars: editableText.length, words };
+});
 
-function closeTab(id: string, e: MouseEvent) {
-  e.stopPropagation();
-  invoke("drawer_close_tab", { id });
-}
+$effect(() => {
+  if (activeTab?.content.type === "text" && activeTab.status.state !== "error") {
+    const sig = `${activeTab.id}:${activeTab.content.engine}:${activeTab.content.text}`;
+    if (sig !== lastSyncedOcrKey) {
+      lastSyncedOcrKey = sig;
+      editableText = activeTab.content.text;
+    }
+  } else if (!activeTab) {
+    lastSyncedOcrKey = "";
+  }
+});
 
-function nav(action: "back" | "forward" | "reload") {
-  invoke("drawer_nav", { action });
-}
+$effect(() => {
+  if (!drawer.hasLastCapture) {
+    pickerOpen = false;
+  }
+});
 
-function openExternal() {
-  invoke("drawer_open_external", { id: activeTab?.id ?? "" });
-}
+$effect(() => {
+  if (activeIsEngineView && chromeH > 0) {
+    void api.drawerSetChromeHeight(Math.max(40, Math.round(chromeH)));
+  }
+});
 
-function hideDrawer() {
-  invoke("drawer_hide");
-}
-
-async function copyText() {
+async function selectTab(id: string) {
   actionError = null;
+  await api.drawerSelectTab(id);
+}
+
+async function closeTab(id: string, ev?: MouseEvent) {
+  ev?.stopPropagation();
+  actionError = null;
+  await api.drawerCloseTab(id);
+}
+
+async function nav(action: "back" | "forward" | "reload") {
+  actionError = null;
+  await api.drawerNav(action);
+}
+
+async function openExternal(id?: string) {
+  actionError = null;
+  await api.drawerOpenExternal(id ?? "");
+}
+
+async function hideDrawer() {
+  pickerOpen = false;
+  await api.drawerHide();
+}
+
+async function runOnLastCapture(action: ActionKind) {
+  actionError = null;
+  pickerOpen = false;
   try {
-    await invoke("ocr_copy", { text: editableText });
-    copied = true;
-    setTimeout(() => {
-      copied = false;
-    }, 1800);
+    await api.drawerRunAction(action);
   } catch (e) {
     actionError = String(e);
   }
 }
 
-async function translateText() {
+async function alwaysOpenEngineInBrowser(engineId: string, tabId: string) {
   actionError = null;
   try {
-    await invoke("ocr_translate", { text: editableText });
+    if (settings && !settings.browserOnlyEngines.includes(engineId)) {
+      const next = structuredClone(settings);
+      next.browserOnlyEngines.push(engineId);
+      settings = await api.setSettings(next);
+    }
+    await api.drawerOpenExternal(tabId);
+    await api.drawerDismissBlock(tabId);
   } catch (e) {
     actionError = String(e);
+  }
+}
+
+async function copyOcr() {
+  actionError = null;
+  try {
+    await api.ocrCopy(editableText);
+    copied = true;
+    if (copyTimer) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      copied = false;
+      copyTimer = null;
+    }, 1600);
+  } catch (e) {
+    actionError = String(e);
+  }
+}
+
+async function translateOcr() {
+  actionError = null;
+  try {
+    await api.ocrTranslate(editableText);
+  } catch (e) {
+    actionError = String(e);
+  }
+}
+
+function onTabsWheel(e: WheelEvent) {
+  if (!tabsEl || e.deltaY === 0) return;
+  tabsEl.scrollLeft += e.deltaY;
+}
+
+function onKeyDown(e: KeyboardEvent) {
+  if (e.code === "Escape") {
+    e.preventDefault();
+    if (pickerOpen) {
+      pickerOpen = false;
+    } else {
+      void hideDrawer();
+    }
+    return;
+  }
+  if (e.ctrlKey && e.code === "KeyW" && activeTab) {
+    e.preventDefault();
+    void closeTab(activeTab.id);
+    return;
+  }
+  if ((e.ctrlKey && e.code === "KeyR") || e.code === "F5") {
+    if (activeIsEngineView) {
+      e.preventDefault();
+      void nav("reload");
+    }
+    return;
+  }
+  if (e.altKey && e.code === "ArrowLeft" && activeIsEngineView) {
+    e.preventDefault();
+    void nav("back");
+    return;
+  }
+  if (e.altKey && e.code === "ArrowRight" && activeIsEngineView) {
+    e.preventDefault();
+    void nav("forward");
   }
 }
 
 onMount(() => {
-  let unlisten: (() => void) | undefined;
-  (async () => {
-    drawer = await invoke<DrawerState>("drawer_get_state");
-    unlisten = await listen<DrawerState>("drawer:state", (ev) => {
-      drawer = ev.payload;
+  applyTheme("dark");
+  let disposed = false;
+  const unlisteners: (() => void)[] = [];
+  window.addEventListener("keydown", onKeyDown);
+
+  void (async () => {
+    const uState = await listen<DrawerState>("drawer:state", (ev) => {
+      if (!disposed) drawer = ev.payload;
     });
+    const uSettings = await listen<Settings>("settings:changed", (ev) => {
+      if (!disposed) {
+        settings = ev.payload;
+        applyTheme(ev.payload.theme);
+      }
+    });
+    if (disposed) {
+      uState();
+      uSettings();
+      return;
+    }
+    unlisteners.push(uState, uSettings);
+
+    try {
+      const [initialState, s, st, eng] = await Promise.all([
+        api.drawerGetState(),
+        api.settings(),
+        api.status().catch(() => null),
+        api.engines(),
+      ]);
+      if (!disposed) {
+        drawer = initialState;
+        settings = s;
+        engines = eng;
+        applyTheme(s.theme, {
+          accentHex: st?.accentHex ?? null,
+          accentLightHex: st?.accentLightHex ?? null,
+          supportsMica: st?.supportsMica ?? false,
+        });
+      }
+    } catch (e) {
+      if (!disposed) actionError = String(e);
+    }
   })();
+
   return () => {
-    unlisten?.();
+    disposed = true;
+    window.removeEventListener("keydown", onKeyDown);
+    if (copyTimer) clearTimeout(copyTimer);
+    for (const u of unlisteners) u();
   };
 });
 </script>
 
 <div class="shell">
-  <header class="tabbar">
-    <div class="tabs" role="tablist">
-      {#each drawer.tabs as tab (tab.id)}
-        <div
-          class="tab"
-          class:active={tab.id === drawer.active}
-          role="tab"
-          tabindex="0"
-          aria-selected={tab.id === drawer.active}
-          onclick={() => selectTab(tab.id)}
-          onkeydown={(e) => {
-            if (e.key === "Enter" || e.key === " ") selectTab(tab.id);
-          }}
-        >
-          <span
-            class="dot"
-            class:loading={tab.status.state === "loading"}
-            class:ready={tab.status.state === "ready"}
-            class:blocked={tab.status.state === "blocked"}
-            class:err={tab.status.state === "error"}
-          ></span>
-          <span class="tab-title">{tab.title}</span>
+  <div class="chrome" bind:clientHeight={chromeH}>
+    <!-- WinUI 3 TabView Strip -->
+    <div class="tabstrip" data-tauri-drag-region>
+      <div class="tabs" bind:this={tabsEl} onwheel={onTabsWheel}>
+        {#each drawer.tabs as tab (tab.id)}
+          <div
+            class="tab"
+            class:active={tab.id === drawer.active}
+            role="tab"
+            tabindex="0"
+            aria-selected={tab.id === drawer.active}
+            onclick={() => void selectTab(tab.id)}
+            onauxclick={(e) => {
+              if (e.button === 1) void closeTab(tab.id, e);
+            }}
+            onkeydown={(e) => {
+              if (e.key === "Enter" || e.key === " ") void selectTab(tab.id);
+            }}
+          >
+            {#if tab.status.state === "loading"}
+              <span class="dot loading" title="Загрузка"></span>
+            {:else if tab.status.state === "blocked"}
+              <span class="dot warn" title="Проверка"></span>
+            {:else if tab.status.state === "error"}
+              <span class="dot err" title="Ошибка"></span>
+            {/if}
+            <span class="tab-title">{tab.title}</span>
+            <button
+              type="button"
+              class="tab-close"
+              aria-label={`Закрыть вкладку ${tab.title}`}
+              onclick={(e) => void closeTab(tab.id, e)}
+            >
+              ✕
+            </button>
+          </div>
+        {/each}
+      </div>
+
+      <div class="strip-actions">
+        {#if drawer.hasLastCapture}
           <button
             type="button"
-            class="close-tab"
-            aria-label={`Закрыть ${tab.title}`}
-            onclick={(e) => closeTab(tab.id, e)}
+            class="fluent-icon-btn"
+            class:active-toggle={pickerOpen}
+            title="Отправить этот же скриншот в другой поисковик"
+            aria-label="Добавить поиск по текущему фрагменту"
+            onclick={() => (pickerOpen = !pickerOpen)}
           >
-            ×
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <path d="M8 3.2v9.6M3.2 8h9.6" stroke-linecap="round" />
+            </svg>
           </button>
-        </div>
-      {/each}
-    </div>
-
-    <div class="controls">
-      {#if activeTab?.status.state === "blocked"}
-        <button type="button" class="captcha-btn" onclick={openExternal}>
-          Капча → в браузер
+        {/if}
+        <button
+          type="button"
+          class="fluent-icon-btn"
+          title="Скрыть панель (Esc)"
+          aria-label="Скрыть панель"
+          onclick={() => void hideDrawer()}
+        >
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="m4 4 8 8M12 4l-8 8" stroke-linecap="round" />
+          </svg>
         </button>
-      {/if}
-      {#if activeTab?.content.type === "engine"}
-        <button type="button" title="Назад" onclick={() => nav("back")}>←</button>
-        <button type="button" title="Вперёд" onclick={() => nav("forward")}>→</button>
-        <button type="button" title="Обновить" onclick={() => nav("reload")}>↻</button>
-        <button type="button" title="Открыть в браузере" onclick={openExternal}>↗</button>
-      {/if}
-      <button type="button" title="Скрыть панель" onclick={hideDrawer}>✕</button>
-    </div>
-  </header>
-
-  {#if !activeTab}
-    <section class="body empty">
-      <p class="muted">Нет активных вкладок</p>
-    </section>
-  {:else if activeTab.status.state === "error"}
-    <section class="body">
-      <div class="error-card">
-        <h2>Не удалось выполнить действие</h2>
-        <p>{activeTab.status.message}</p>
       </div>
-    </section>
-  {:else if activeTab.content.type === "text"}
-    <section class="body ocr-body">
-      <div class="ocr-header">
-        <span class="muted">Движок: {activeTab.content.engine}</span>
-        <div class="ocr-actions">
-          <button type="button" class="primary" onclick={copyText}>
-            {copied ? "Скопировано!" : "Скопировать"}
+    </div>
+
+    <!-- Navigation Toolbar (when an engine tab is active) -->
+    {#if activeIsEngineView && activeTab}
+      <div class="toolbar">
+        <div class="nav-group">
+          <button
+            type="button"
+            class="fluent-icon-btn"
+            title="Назад (Alt+←)"
+            aria-label="Назад"
+            onclick={() => void nav("back")}
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <path d="M10 3.5 5.5 8l4.5 4.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
           </button>
-          <button type="button" onclick={translateText}>Перевести</button>
+          <button
+            type="button"
+            class="fluent-icon-btn"
+            title="Вперёд (Alt+→)"
+            aria-label="Вперёд"
+            onclick={() => void nav("forward")}
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <path d="M6 3.5 10.5 8 6 12.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="fluent-icon-btn"
+            title="Обновить (Ctrl+R)"
+            aria-label="Обновить"
+            onclick={() => void nav("reload")}
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M13 8a5 5 0 1 1-1.3-3.3M13 2.8v2.7h-2.7" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </div>
+
+        <span class="host-pill type-caption" title={activeTab.url ?? ""}>
+          {activeHost || activeTab.title}
+        </span>
+
+        <button
+          type="button"
+          class="fluent-btn-subtle ext-btn"
+          title="Открыть текущую страницу в системном браузере"
+          onclick={() => void openExternal(activeTab.id)}
+        >
+          <span>В браузер</span>
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M6.5 3.5h6v6M12.5 3.5l-6.8 6.8M6.5 4.5H4a1 1 0 0 0-1 1v6.5a1 1 0 0 0 1 1h6.5a1 1 0 0 0 1-1V9.5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+      </div>
+    {/if}
+
+    <!-- Inline "+ Another Engine" Picker for the Same RAM Screenshot -->
+    {#if pickerOpen && drawer.hasLastCapture}
+      <div class="engine-picker">
+        <span class="type-caption picker-label">Тот же фрагмент →</span>
+        <div class="picker-chips">
+          {#each engines as spec (spec.id)}
+            {@const opensExternal =
+              settings?.browserOnlyEngines.includes(spec.id) &&
+              !spec.strategies.every((s) => s.type === "inject_file_input")}
+            <button
+              type="button"
+              class="fluent-btn chip-btn"
+              onclick={() => void runOnLastCapture({ kind: "search", engineId: spec.id })}
+            >
+              <span>{spec.name}</span>
+              {#if opensExternal}
+                <span class="ext-mark" title="Откроется в браузере">↗</span>
+              {/if}
+            </button>
+          {/each}
+          <button
+            type="button"
+            class="fluent-btn chip-btn"
+            onclick={() => void runOnLastCapture({ kind: "ocr" })}
+          >
+            OCR
+          </button>
+          <button
+            type="button"
+            class="fluent-btn chip-btn"
+            onclick={() => void runOnLastCapture({ kind: "translate" })}
+          >
+            Перевести
+          </button>
+          <button
+            type="button"
+            class="fluent-btn chip-btn"
+            onclick={() => void runOnLastCapture({ kind: "copy_image" })}
+          >
+            Копировать
+          </button>
         </div>
       </div>
-      {#if actionError}<p class="error">{actionError}</p>{/if}
-      <textarea bind:value={editableText} spellcheck="false"></textarea>
-    </section>
+    {/if}
+
+    <!-- Captcha / Consent InfoBar -->
+    {#if activeTab?.status.state === "blocked"}
+      <div class="chrome-banner">
+        <div class="fluent-infobar" data-severity="warning">
+          <div class="banner-text">
+            {#if activeTab.status.kind === "consent"}
+              <strong>Страница согласия</strong> — подтвердите ниже или откройте в своём браузере.
+            {:else}
+              <strong>Поисковик запросил проверку (капчу)</strong> — можно открыть страницу в основном браузере.
+            {/if}
+          </div>
+          <div class="banner-actions">
+            <button
+              type="button"
+              class="fluent-btn-accent"
+              onclick={() => void openExternal(activeTab.id)}
+            >
+              Открыть в браузере
+            </button>
+            {#if activeTab.content.type === "engine"}
+              {@const engId = activeTab.content.engineId}
+              <button
+                type="button"
+                class="fluent-btn"
+                onclick={() => void alwaysOpenEngineInBrowser(engId, activeTab.id)}
+              >
+                Всегда в браузере
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="fluent-icon-btn"
+              aria-label="Скрыть уведомление"
+              onclick={() => void api.drawerDismissBlock(activeTab.id)}
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      </div>
+    {/if}
+
+    {#if actionError}
+      <div class="chrome-banner">
+        <div class="fluent-infobar" data-severity="error">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            class="fluent-icon-btn"
+            aria-label="Закрыть"
+            onclick={() => (actionError = null)}
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+    {/if}
+
+    {#if activeTab?.status.state === "loading"}
+      <div class="fluent-progress"><div class="fluent-progress-bar"></div></div>
+    {/if}
+  </div>
+
+  <!-- Body: rendered when active tab is OCR text, error, or empty -->
+  {#if !activeTab}
+    <div class="empty-state">
+      <div class="empty-card">
+        <p class="type-body-strong">Нет активных вкладок</p>
+        <p class="type-caption">
+          Выделите область на экране или отправьте последний фрагмент в другой поисковик.
+        </p>
+        <div class="empty-actions">
+          <button
+            type="button"
+            class="fluent-btn-accent"
+            onclick={() => void api.triggerCapture()}
+          >
+            Выделить область
+          </button>
+          <button
+            type="button"
+            class="fluent-btn"
+            onclick={() => void api.drawerOpenSettings()}
+          >
+            Настройки
+          </button>
+        </div>
+      </div>
+    </div>
+  {:else if activeTab.status.state === "error"}
+    <div class="panel-body">
+      <div class="fluent-infobar" data-severity="error">
+        <div class="error-content">
+          <strong class="type-body-strong">Не удалось выполнить действие</strong>
+          <p class="error-msg">{activeTab.status.message}</p>
+          <div class="error-actions">
+            <button
+              type="button"
+              class="fluent-btn"
+              onclick={() => void api.drawerOpenSettings()}
+            >
+              Открыть настройки
+            </button>
+            <button
+              type="button"
+              class="fluent-btn-subtle"
+              onclick={() => void api.triggerCapture()}
+            >
+              Новый захват
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  {:else if activeTab.content.type === "text"}
+    <div class="panel-body ocr-pane">
+      <div class="ocr-header">
+        <div class="ocr-meta">
+          <span class="type-caption">Движок: {activeTab.content.engine}</span>
+          {#each activeTab.content.languages as lang (lang)}
+            <span class="meta-pill">{lang}</span>
+          {/each}
+          {#if activeTab.content.autoCopied}
+            <span class="meta-pill success">Скопировано</span>
+          {/if}
+        </div>
+        <span class="type-caption">{textStats.words} сл. · {textStats.chars} симв.</span>
+      </div>
+
+      <textarea
+        class="fluent-textarea ocr-textarea"
+        bind:value={editableText}
+        spellcheck="false"
+      ></textarea>
+
+      <div class="ocr-footer">
+        <button
+          type="button"
+          class="fluent-btn-accent"
+          disabled={editableText.trim().length === 0}
+          onclick={() => void copyOcr()}
+        >
+          {copied ? "Скопировано" : "Копировать"}
+        </button>
+        <button
+          type="button"
+          class="fluent-btn"
+          disabled={editableText.trim().length === 0}
+          onclick={() => void translateOcr()}
+        >
+          Перевести
+        </button>
+        {#if drawer.hasLastCapture}
+          <button
+            type="button"
+            class="fluent-btn-subtle"
+            onclick={() => (pickerOpen = !pickerOpen)}
+          >
+            Искать фрагмент в…
+          </button>
+        {/if}
+      </div>
+    </div>
   {/if}
 </div>
 
 <style>
   .shell {
     height: 100vh;
+    width: 100vw;
     display: flex;
     flex-direction: column;
-    background: var(--bg);
-    color: var(--fg);
+    overflow: hidden;
+    background: var(--bg-mica-tint);
+    border-left: 1px solid var(--acrylic-border);
   }
-  .tabbar {
-    height: 48px;
-    flex: 0 0 48px;
+
+  :root[data-material="solid"] .shell {
+    background: var(--bg-solid);
+  }
+
+  .chrome {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 0 10px;
-    background: rgba(255, 255, 255, 0.04);
-    border-bottom: 1px solid var(--glass-border);
-    box-sizing: border-box;
+    flex-direction: column;
+    flex-shrink: 0;
+    background: var(--layer-fill);
+    border-bottom: 1px solid var(--divider);
   }
+
+  .tabstrip {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 6px 8px 0;
+    min-height: 40px;
+  }
+
   .tabs {
     display: flex;
-    align-items: center;
-    gap: 6px;
-    overflow-x: auto;
+    align-items: flex-end;
+    gap: 3px;
+    flex: 1;
     min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
+
+  .tabs::-webkit-scrollbar {
+    display: none;
+  }
+
   .tab {
-    display: flex;
+    display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 5px 8px 5px 10px;
-    border-radius: 10px;
-    background: rgba(255, 255, 255, 0.04);
+    max-width: 170px;
+    min-width: 72px;
+    height: 32px;
+    padding: 0 8px 0 10px;
+    border-radius: 6px 6px 0 0;
     border: 1px solid transparent;
-    font-size: 12px;
+    border-bottom: none;
+    background: transparent;
+    color: var(--fg-secondary);
+    font-size: 12.5px;
     cursor: pointer;
+    flex-shrink: 0;
+    transition:
+      background-color 120ms var(--ease-fluent),
+      color 120ms var(--ease-fluent);
+  }
+
+  .tab:hover {
+    background: var(--subtle-hover);
+    color: var(--fg-primary);
+  }
+
+  .tab.active {
+    background: var(--card-bg);
+    border-color: var(--stroke-surface);
+    color: var(--fg-primary);
+    font-weight: 600;
+  }
+
+  .tab-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .tab.active {
-    background: rgba(138, 180, 255, 0.16);
-    border-color: rgba(138, 180, 255, 0.45);
+
+  .tab-close {
+    margin-left: auto;
+    border: none;
+    background: transparent;
+    color: inherit;
+    opacity: 0.65;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border-radius: var(--radius-sm);
+    font-size: 10px;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
   }
+
+  .tab-close:hover {
+    opacity: 1;
+    background: var(--subtle-hover);
+  }
+
   .dot {
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: var(--muted);
+    flex-shrink: 0;
   }
+
   .dot.loading {
-    background: #8ab4ff;
-    animation: pulse 0.9s ease-in-out infinite alternate;
+    background: var(--accent);
+    animation: pulse 1.1s ease-in-out infinite;
   }
-  .dot.ready {
-    background: #69db7c;
+
+  .dot.warn {
+    background: var(--warn-fg);
   }
-  .dot.blocked {
-    background: #fcc419;
-  }
+
   .dot.err {
-    background: #ff6b6b;
+    background: var(--error-fg);
   }
+
   @keyframes pulse {
-    from {
+    0%,
+    100% {
       opacity: 0.35;
     }
-    to {
+    50% {
       opacity: 1;
     }
   }
-  .close-tab {
-    border: 0;
-    background: transparent;
-    color: var(--muted);
-    cursor: pointer;
-    padding: 0 3px;
-    font-size: 14px;
-    line-height: 1;
-  }
-  .close-tab:hover {
-    color: var(--fg);
-  }
-  .controls {
+
+  .strip-actions {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
+    padding-bottom: 4px;
     flex-shrink: 0;
   }
-  button {
-    font: inherit;
+
+  .active-toggle {
+    background: var(--info-bg);
+    color: var(--accent);
+  }
+
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 10px;
+    border-top: 1px solid var(--divider);
+    background: var(--card-bg);
+  }
+
+  .nav-group {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
+  .host-pill {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 3px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--control-bg);
+    border: 1px solid var(--stroke-control);
+    text-align: center;
+  }
+
+  .ext-btn {
+    flex-shrink: 0;
     font-size: 12px;
-    padding: 5px 9px;
-    border-radius: 8px;
-    border: 1px solid var(--glass-border);
-    background: rgba(255, 255, 255, 0.06);
-    color: var(--fg);
-    cursor: pointer;
+    padding: 4px 8px;
   }
-  button:hover {
-    background: rgba(255, 255, 255, 0.13);
+
+  .engine-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    border-top: 1px solid var(--divider);
+    background: var(--card-bg);
   }
-  button.primary {
-    background: var(--accent);
-    color: #0f1115;
-    border-color: transparent;
+
+  .picker-label {
     font-weight: 600;
   }
-  button.captcha-btn {
-    background: rgba(252, 196, 25, 0.2);
-    border-color: rgba(252, 196, 25, 0.6);
-    color: #ffe066;
-    font-weight: 600;
+
+  .picker-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
   }
-  .body {
+
+  .chip-btn {
+    font-size: 12px;
+    padding: 4px 9px;
+  }
+
+  .ext-mark {
+    opacity: 0.7;
+    font-size: 11px;
+  }
+
+  .chrome-banner {
+    padding: 6px 10px 8px;
+    border-top: 1px solid var(--divider);
+  }
+
+  .banner-text {
+    min-width: 0;
+    font-size: 12.5px;
+    line-height: 18px;
+  }
+
+  .banner-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+  }
+
+  .panel-body {
     flex: 1;
     min-height: 0;
-    padding: 16px;
+    padding: 14px;
     display: flex;
     flex-direction: column;
     gap: 12px;
+    overflow-y: auto;
   }
-  .empty {
+
+  .empty-state {
+    flex: 1;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+  }
+
+  .empty-card {
+    max-width: 340px;
+    padding: 20px;
+    border-radius: var(--radius-md);
+    background: var(--card-bg);
+    border: 1px solid var(--stroke-surface);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    text-align: center;
+  }
+
+  .empty-card p {
+    margin: 0;
+  }
+
+  .empty-actions {
+    display: flex;
     justify-content: center;
-    align-items: center;
+    gap: 8px;
+    margin-top: 6px;
   }
+
+  .error-content {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .error-msg {
+    margin: 0;
+    white-space: pre-wrap;
+    line-height: 1.5;
+  }
+
+  .error-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .ocr-pane {
+    overflow: hidden;
+  }
+
   .ocr-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
-  }
-  .ocr-actions {
-    display: flex;
     gap: 8px;
+    flex-wrap: wrap;
   }
-  textarea {
+
+  .ocr-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .meta-pill {
+    font-size: 11px;
+    line-height: 16px;
+    padding: 1px 7px;
+    border-radius: var(--radius-pill);
+    background: var(--control-bg);
+    border: 1px solid var(--stroke-control);
+    color: var(--fg-secondary);
+  }
+
+  .meta-pill.success {
+    background: var(--success-bg);
+    border-color: var(--success-border);
+    color: var(--success-fg);
+  }
+
+  .ocr-textarea {
     flex: 1;
+    min-height: 0;
     width: 100%;
-    box-sizing: border-box;
     resize: none;
-    border-radius: 12px;
+    line-height: 1.55;
     padding: 12px;
-    border: 1px solid var(--glass-border);
-    background: rgba(0, 0, 0, 0.35);
-    color: var(--fg);
-    font: inherit;
-    font-size: 14px;
-    line-height: 1.5;
   }
-  .error-card {
-    padding: 16px;
-    border-radius: 12px;
-    background: rgba(255, 107, 107, 0.1);
-    border: 1px solid rgba(255, 107, 107, 0.35);
-  }
-  .error-card h2 {
-    margin: 0 0 6px;
-    font-size: 15px;
-    color: #ff9c9c;
-  }
-  .error-card p,
-  .muted {
-    margin: 0;
-    font-size: 13px;
-    color: var(--muted);
-  }
-  .error {
-    margin: 0;
-    color: #ff9c9c;
-    font-size: 13px;
+
+  .ocr-footer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
   }
 </style>

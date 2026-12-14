@@ -1,4 +1,5 @@
 import { mount } from "svelte";
+import "../lib/fluent.css";
 import Drawer from "./Drawer.svelte";
 
 const target = document.getElementById("app");

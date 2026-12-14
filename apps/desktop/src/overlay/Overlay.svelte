@@ -1,182 +1,407 @@
 <script lang="ts">
-import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { onMount } from "svelte";
-import type { ActionButton, OverlayArm, OverlaySubmit } from "$contracts";
+import type { ActionButton, ActionKind, OverlayArm } from "$contracts";
+import { api } from "../lib/api";
+import { applyTheme } from "../lib/theme";
 import {
   appendLassoPoint,
   boundingCssRect,
   buildSelection,
   type CssPoint,
   type CssRect,
+  clampPoint,
   computeBarPosition,
+  computeSizePillPosition,
   isUsableSelection,
+  matchOverlayShortcut,
+  moveCssRect,
   normalizeCssRect,
-  toPhysicalRect,
+  nudgeCssRect,
+  type ResizeHandle,
+  resizeCssRect,
 } from "./selection";
 
+type Interaction =
+  | { kind: "draw"; start: CssPoint; useLasso: boolean }
+  | { kind: "move"; start: CssPoint; origin: CssRect }
+  | { kind: "resize"; handle: ResizeHandle; start: CssPoint; origin: CssRect };
+
+const HANDLES: { id: ResizeHandle; cursor: string }[] = [
+  { id: "nw", cursor: "nwse-resize" },
+  { id: "n", cursor: "ns-resize" },
+  { id: "ne", cursor: "nesw-resize" },
+  { id: "e", cursor: "ew-resize" },
+  { id: "se", cursor: "nwse-resize" },
+  { id: "s", cursor: "ns-resize" },
+  { id: "sw", cursor: "nesw-resize" },
+  { id: "w", cursor: "ew-resize" },
+];
+
 const win = getCurrentWebviewWindow();
-const windowLabel = win.label;
+const maskId = `vs-dim-${Math.random().toString(36).slice(2, 9)}`;
 
 let arm = $state<OverlayArm | null>(null);
 let mode = $state<"rect" | "lasso">("rect");
-let dragging = $state(false);
-let dragStart = $state<CssPoint | null>(null);
-let dragEnd = $state<CssPoint | null>(null);
+let dragUsesLasso = $state(false);
+let interaction = $state<Interaction | null>(null);
+let dragRect = $state<CssRect | null>(null);
 let lassoPoints = $state<CssPoint[]>([]);
-let viewportW = $state(window.innerWidth);
-let viewportH = $state(window.innerHeight);
-let barEl = $state<HTMLDivElement | null>(null);
+let committedSelection = $state<{ rect: CssRect; mode: "rect" | "lasso" } | null>(null);
 
-const activeRect = $derived.by<CssRect | null>(() => {
-  if (mode === "lasso") {
-    if (lassoPoints.length < 2) return null;
-    return boundingCssRect(lassoPoints);
+let frameSize = $state({ width: 1, height: 1 });
+let viewportW = $state(typeof window !== "undefined" ? window.innerWidth : 1920);
+let viewportH = $state(typeof window !== "undefined" ? window.innerHeight : 1080);
+
+let barW = $state(420);
+let barH = $state(44);
+let sizePillW = $state(92);
+let sizePillH = $state(24);
+let submitting = $state(false);
+let submitError = $state<string | null>(null);
+
+const effectiveMode = $derived(
+  interaction?.kind === "draw" && dragUsesLasso ? "lasso" : (committedSelection?.mode ?? mode),
+);
+
+const activeRect = $derived.by((): CssRect | null => {
+  if (interaction?.kind === "draw") {
+    return dragUsesLasso ? boundingCssRect(lassoPoints) : dragRect;
   }
-  if (!dragStart || !dragEnd) return null;
-  return normalizeCssRect(dragStart, dragEnd);
+  return dragRect ?? committedSelection?.rect ?? null;
 });
 
-const hasSelection = $derived(!dragging && activeRect !== null && isUsableSelection(activeRect));
+const hasSelection = $derived(
+  interaction === null && activeRect !== null && isUsableSelection(activeRect),
+);
 
 const physDims = $derived.by(() => {
-  if (!arm || !activeRect) return null;
-  return toPhysicalRect(
-    activeRect,
-    { width: viewportW, height: viewportH },
-    { width: arm.monitor.bounds.width, height: arm.monitor.bounds.height },
-  );
+  if (!activeRect) return null;
+  const sx = viewportW > 0 ? frameSize.width / viewportW : 1;
+  const sy = viewportH > 0 ? frameSize.height / viewportH : 1;
+  return {
+    w: Math.round(activeRect.width * sx),
+    h: Math.round(activeRect.height * sy),
+  };
 });
 
 const barPos = $derived.by(() => {
-  if (!activeRect || !hasSelection) return { left: 16, top: 16 };
-  const w = barEl?.offsetWidth ?? 380;
-  const h = barEl?.offsetHeight ?? 44;
-  return computeBarPosition(activeRect, w, h, { width: viewportW, height: viewportH });
+  if (!hasSelection || !activeRect) return null;
+  return computeBarPosition(activeRect, barW, barH, { width: viewportW, height: viewportH });
+});
+
+const sizePillPos = $derived.by(() => {
+  if (!activeRect || !physDims || physDims.w < 2 || physDims.h < 2) return null;
+  return computeSizePillPosition(activeRect, sizePillW, sizePillH, {
+    width: viewportW,
+    height: viewportH,
+  });
 });
 
 const lassoPath = $derived.by(() => {
   if (lassoPoints.length < 2) return "";
-  const pts = lassoPoints.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" L ");
-  return dragging ? `M ${pts}` : `M ${pts} Z`;
+  const [first, ...rest] = lassoPoints;
+  if (!first) return "";
+  return (
+    `M${first.x.toFixed(1)},${first.y.toFixed(1)} ` +
+    rest.map((p) => `L${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")
+  );
 });
 
-function resetSelection() {
-  dragging = false;
-  dragStart = null;
-  dragEnd = null;
+const closedLassoPath = $derived(lassoPath ? `${lassoPath} Z` : "");
+
+const primaryAction = $derived.by((): ActionKind | null => {
+  if (!arm) return null;
+  const first = arm.actions.find((b) => b.action.kind === "search") ?? arm.actions[0];
+  return first ? first.action : null;
+});
+
+function clearSelectionState() {
+  interaction = null;
+  dragUsesLasso = false;
+  dragRect = null;
   lassoPoints = [];
+  committedSelection = null;
+  submitError = null;
+}
+
+function resetArmState() {
+  arm = null;
+  submitting = false;
+  clearSelectionState();
+}
+
+function applyArmPayload(payload: OverlayArm) {
+  resetArmState();
+  mode = "rect";
+  arm = payload;
+  frameSize = { width: payload.monitor.bounds.width, height: payload.monitor.bounds.height };
+  viewportW = window.innerWidth;
+  viewportH = window.innerHeight;
 }
 
 async function cancel() {
   const epoch = arm?.epoch ?? 0;
-  arm = null;
-  resetSelection();
-  await invoke("overlay_cancel", { epoch });
+  resetArmState();
+  await api.overlayCancel(epoch);
 }
 
-async function submitAction(btn: ActionButton) {
-  if (!arm || !activeRect || !isUsableSelection(activeRect)) return;
-  const selection = buildSelection(
-    mode,
+async function submit(action: ActionKind) {
+  if (!arm || !activeRect || !isUsableSelection(activeRect) || submitting) return;
+  submitting = true;
+  submitError = null;
+  const sel = buildSelection(
+    effectiveMode,
     activeRect,
     lassoPoints,
     { width: viewportW, height: viewportH },
-    { width: arm.monitor.bounds.width, height: arm.monitor.bounds.height },
+    frameSize,
   );
-  const submit: OverlaySubmit = {
-    epoch: arm.epoch,
-    monitorId: arm.monitor.id,
-    selection,
-    action: btn.action,
-  };
-  arm = null;
-  resetSelection();
-  await invoke("overlay_submit", { submit });
+  try {
+    await api.overlaySubmit({
+      epoch: arm.epoch,
+      monitorId: arm.monitor.id,
+      selection: sel,
+      action,
+    });
+    resetArmState();
+  } catch (e) {
+    submitError = String(e);
+    submitting = false;
+  }
 }
 
-async function onFrameReady(img: HTMLImageElement, armedEpoch: number) {
-  try {
-    await img.decode();
-  } catch {
-    // Decode errors still proceed so the window is not stuck hidden.
+function onFrameReady(e: Event) {
+  const img = e.currentTarget as HTMLImageElement;
+  if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+    frameSize = { width: img.naturalWidth, height: img.naturalHeight };
   }
-  await new Promise<void>((resolve) =>
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-  );
-  if (arm?.epoch === armedEpoch) {
-    await invoke("overlay_ready", { epoch: armedEpoch, label: windowLabel });
+  viewportW = window.innerWidth;
+  viewportH = window.innerHeight;
+  if (arm) {
+    void api.overlayReady(arm.epoch, win.label);
   }
+}
+
+function onFrameError() {
+  if (arm) {
+    void cancel();
+  }
+}
+
+function pointFromEvent(e: PointerEvent): CssPoint {
+  return clampPoint({ x: e.clientX, y: e.clientY }, { width: viewportW, height: viewportH });
+}
+
+function pointInsideRect(pt: CssPoint, r: CssRect): boolean {
+  return pt.x >= r.x && pt.x <= r.x + r.width && pt.y >= r.y && pt.y <= r.y + r.height;
+}
+
+function beginHandleResize(handle: ResizeHandle, e: PointerEvent) {
+  if (e.button !== 0 || !committedSelection || !arm) return;
+  e.stopPropagation();
+  e.preventDefault();
+  void win.setFocus();
+  (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+  submitError = null;
+  interaction = {
+    kind: "resize",
+    handle,
+    start: pointFromEvent(e),
+    origin: committedSelection.rect,
+  };
+  dragRect = committedSelection.rect;
 }
 
 function onPointerDown(e: PointerEvent) {
+  if (e.button !== 0) return;
+  if ((e.target as HTMLElement)?.closest("[data-ui]")) return;
   if (!arm) return;
-  if (e.button === 2) {
-    e.preventDefault();
-    cancel();
+
+  void win.setFocus();
+  void api.overlayActiveSelection(arm.epoch, win.label);
+  submitError = null;
+  const pt = pointFromEvent(e);
+
+  if (committedSelection && pointInsideRect(pt, committedSelection.rect)) {
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    interaction = {
+      kind: "move",
+      start: pt,
+      origin: committedSelection.rect,
+    };
+    dragRect = committedSelection.rect;
     return;
   }
-  if (e.button !== 0) return;
-  if (e.target instanceof HTMLElement && e.target.closest("[data-ui]")) return;
 
-  if (e.shiftKey) mode = "lasso";
-  const pt = { x: e.clientX, y: e.clientY };
-  dragging = true;
-  if (mode === "lasso") {
-    dragStart = null;
-    dragEnd = null;
+  const useLasso = mode === "lasso" || e.shiftKey;
+  committedSelection = null;
+  dragUsesLasso = useLasso;
+  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+
+  if (useLasso) {
     lassoPoints = [pt];
+    dragRect = null;
   } else {
     lassoPoints = [];
-    dragStart = pt;
-    dragEnd = pt;
+    dragRect = { x: pt.x, y: pt.y, width: 0, height: 0 };
   }
-  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  interaction = { kind: "draw", start: pt, useLasso };
 }
 
 function onPointerMove(e: PointerEvent) {
-  if (!dragging) return;
-  const pt = { x: e.clientX, y: e.clientY };
-  if (mode === "lasso") {
+  if (!interaction) return;
+  const pt = pointFromEvent(e);
+  const vp = { width: viewportW, height: viewportH };
+
+  if (interaction.kind === "move") {
+    dragRect = moveCssRect(
+      interaction.origin,
+      pt.x - interaction.start.x,
+      pt.y - interaction.start.y,
+      vp,
+    );
+    return;
+  }
+  if (interaction.kind === "resize") {
+    dragRect = resizeCssRect(
+      interaction.origin,
+      interaction.handle,
+      pt.x - interaction.start.x,
+      pt.y - interaction.start.y,
+      vp,
+    );
+    return;
+  }
+  if (interaction.useLasso) {
     lassoPoints = appendLassoPoint(lassoPoints, pt);
   } else {
-    dragEnd = pt;
+    dragRect = normalizeCssRect(interaction.start, pt);
   }
 }
 
-function onPointerUp(e: PointerEvent) {
-  if (!dragging) return;
-  dragging = false;
-  if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) {
-    (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+function finishPointerInteraction(e: PointerEvent) {
+  if (!interaction) return;
+  const current = interaction;
+  try {
+    (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
+  } catch {
+    // Capture may already be released on pointercancel.
   }
-  if (activeRect && !isUsableSelection(activeRect)) {
-    resetSelection();
+  interaction = null;
+
+  if (current.kind === "move" || current.kind === "resize") {
+    if (dragRect && isUsableSelection(dragRect)) {
+      committedSelection = { rect: dragRect, mode: "rect" };
+      lassoPoints = [];
+    }
+    dragRect = null;
+    return;
+  }
+
+  const finalRect = current.useLasso ? boundingCssRect(lassoPoints) : dragRect;
+  const finalMode: "rect" | "lasso" =
+    current.useLasso && lassoPoints.length >= 3 ? "lasso" : "rect";
+  dragUsesLasso = false;
+  dragRect = null;
+
+  if (!finalRect || !isUsableSelection(finalRect)) {
+    lassoPoints = [];
+    committedSelection = null;
+    return;
+  }
+  committedSelection = { rect: finalRect, mode: finalMode };
+  if (finalMode === "rect") {
+    lassoPoints = [];
+  }
+}
+
+function onContextMenu(e: MouseEvent) {
+  e.preventDefault();
+  if (committedSelection || interaction) {
+    clearSelectionState();
+  } else {
+    void cancel();
   }
 }
 
 function onKeyDown(e: KeyboardEvent) {
   if (!arm) return;
-  if (e.key === "Escape") {
+  if (e.ctrlKey && e.code === "KeyR") {
     e.preventDefault();
-    cancel();
     return;
   }
-  if (e.key.toLowerCase() === "l") {
-    mode = mode === "rect" ? "lasso" : "rect";
-    resetSelection();
-    return;
-  }
-  if (!hasSelection) return;
-  const key = e.key.toUpperCase();
-  const hit = arm.actions.find((a) => a.shortcut?.toUpperCase() === key);
-  if (hit) {
-    e.preventDefault();
-    submitAction(hit);
+  const match = matchOverlayShortcut(e, arm.actions, hasSelection);
+  if (!match) return;
+  e.preventDefault();
+
+  switch (match.kind) {
+    case "cancel":
+      void cancel();
+      return;
+    case "toggle-mode":
+      mode = mode === "rect" ? "lasso" : "rect";
+      return;
+    case "select-all":
+      interaction = null;
+      lassoPoints = [];
+      dragRect = null;
+      committedSelection = {
+        rect: { x: 0, y: 0, width: viewportW, height: viewportH },
+        mode: "rect",
+      };
+      return;
+    case "nudge":
+      if (committedSelection) {
+        committedSelection = {
+          rect: nudgeCssRect(committedSelection.rect, match.dx, match.dy, {
+            width: viewportW,
+            height: viewportH,
+          }),
+          mode: "rect",
+        };
+        lassoPoints = [];
+      }
+      return;
+    case "action":
+      void submit(match.action);
+      return;
   }
 }
 
+function isPrimaryButton(btn: ActionButton): boolean {
+  if (!primaryAction) return false;
+  return JSON.stringify(btn.action) === JSON.stringify(primaryAction);
+}
+
+function isSecondarySeparator(btn: ActionButton, index: number, list: ActionButton[]): boolean {
+  if (btn.action.kind === "search") return false;
+  const prev = list[index - 1];
+  return prev?.action.kind === "search";
+}
+
+function handleStyle(id: ResizeHandle, rect: CssRect): string {
+  const cx = rect.x + rect.width / 2;
+  const cy = rect.y + rect.height / 2;
+  const map: Record<ResizeHandle, [number, number]> = {
+    nw: [rect.x, rect.y],
+    n: [cx, rect.y],
+    ne: [rect.x + rect.width, rect.y],
+    e: [rect.x + rect.width, cy],
+    se: [rect.x + rect.width, rect.y + rect.height],
+    s: [cx, rect.y + rect.height],
+    sw: [rect.x, rect.y + rect.height],
+    w: [rect.x, cy],
+  };
+  const [x, y] = map[id];
+  return `left:${x}px;top:${y}px;`;
+}
+
 onMount(() => {
+  applyTheme("dark");
+  let disposed = false;
+  const unlisteners: (() => void)[] = [];
+
   const onResize = () => {
     viewportW = window.innerWidth;
     viewportH = window.innerHeight;
@@ -184,74 +409,92 @@ onMount(() => {
   window.addEventListener("resize", onResize);
   window.addEventListener("keydown", onKeyDown);
 
-  let unlistenArm: (() => void) | undefined;
-  let unlistenDisarm: (() => void) | undefined;
+  void (async () => {
+    try {
+      const s = await api.settings();
+      if (!disposed) {
+        const st = await api.status().catch(() => null);
+        applyTheme(s.theme, {
+          accentHex: st?.accentHex ?? null,
+          accentLightHex: st?.accentLightHex ?? null,
+        });
+      }
+    } catch {
+      // Fallback dark theme already applied.
+    }
 
-  (async () => {
-    unlistenArm = await win.listen<OverlayArm>("overlay:arm", (ev) => {
-      viewportW = window.innerWidth;
-      viewportH = window.innerHeight;
-      mode = "rect";
-      resetSelection();
-      arm = ev.payload;
+    const uArm = await win.listen<OverlayArm>("overlay:arm", (ev) => {
+      if (!disposed) applyArmPayload(ev.payload);
     });
-    unlistenDisarm = await win.listen("overlay:disarm", () => {
-      arm = null;
-      resetSelection();
+    const uDisarm = await win.listen("overlay:disarm", () => {
+      if (!disposed) resetArmState();
     });
+    const uClear = await win.listen("overlay:clear-selection", () => {
+      if (!disposed) clearSelectionState();
+    });
+
+    if (disposed) {
+      uArm();
+      uDisarm();
+      uClear();
+      return;
+    }
+    unlisteners.push(uArm, uDisarm, uClear);
+
+    const pending = await api.overlayMounted(win.label);
+    if (!disposed && pending) {
+      applyArmPayload(pending);
+    }
   })();
 
   return () => {
+    disposed = true;
     window.removeEventListener("resize", onResize);
     window.removeEventListener("keydown", onKeyDown);
-    unlistenArm?.();
-    unlistenDisarm?.();
+    for (const u of unlisteners) u();
   };
 });
 </script>
 
-<!-- svelte-ignore a11y_no_static_element_interactions -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div
-  class="overlay-root"
+  class="stage"
   class:armed={arm !== null}
+  class:move-cursor={committedSelection !== null && !interaction}
+  role="application"
+  aria-label="Выделение области экрана"
   onpointerdown={onPointerDown}
   onpointermove={onPointerMove}
-  onpointerup={onPointerUp}
-  oncontextmenu={(e) => {
-    e.preventDefault();
-    cancel();
-  }}
+  onpointerup={finishPointerInteraction}
+  onpointercancel={finishPointerInteraction}
+  oncontextmenu={onContextMenu}
 >
   {#if arm}
     <img
-      class="frozen-frame"
+      class="frame"
       src={arm.frameUrl}
       alt=""
       draggable="false"
-      onload={(e) => arm && onFrameReady(e.currentTarget as HTMLImageElement, arm.epoch)}
+      onload={onFrameReady}
+      onerror={onFrameError}
     />
 
-    <svg class="mask-svg" viewBox={`0 0 ${viewportW} ${viewportH}`}>
+    <svg class="dim-svg" width={viewportW} height={viewportH} aria-hidden="true">
       <defs>
-        <mask id="cutout">
+        <mask id={maskId}>
           <rect x="0" y="0" width={viewportW} height={viewportH} fill="white" />
-          {#if mode === "lasso" && lassoPath}
-            <path d={lassoPath} fill="black" />
-          {:else if activeRect}
+          {#if effectiveMode === "lasso" && lassoPoints.length >= 3}
+            <path d={closedLassoPath} fill="black" />
+          {:else if activeRect && activeRect.width > 0 && activeRect.height > 0}
             <rect
               x={activeRect.x}
               y={activeRect.y}
               width={activeRect.width}
               height={activeRect.height}
-              rx="6"
               fill="black"
             />
           {/if}
         </mask>
-        <linearGradient id="glow" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stop-color="#38bdf8" />
-          <stop offset="100%" stop-color="#a855f7" />
-        </linearGradient>
       </defs>
 
       <rect
@@ -259,77 +502,164 @@ onMount(() => {
         y="0"
         width={viewportW}
         height={viewportH}
-        fill="rgba(8, 10, 15, 0.56)"
-        mask="url(#cutout)"
+        fill="rgba(0, 0, 0, 0.44)"
+        mask={`url(#${maskId})`}
       />
 
-      {#if mode === "lasso" && lassoPath}
+      {#if effectiveMode === "lasso" && lassoPath}
         <path
-          d={lassoPath}
+          d={interaction?.kind === "draw" ? lassoPath : closedLassoPath}
           fill="none"
-          stroke="url(#glow)"
-          stroke-width="2.5"
+          stroke="var(--accent)"
+          stroke-width="2"
           stroke-linejoin="round"
-          stroke-linecap="round"
         />
-      {:else if activeRect && activeRect.width > 1 && activeRect.height > 1}
+      {:else if activeRect && activeRect.width > 0 && activeRect.height > 0}
         <rect
           x={activeRect.x}
           y={activeRect.y}
           width={activeRect.width}
           height={activeRect.height}
-          rx="6"
           fill="none"
-          stroke="url(#glow)"
+          stroke="var(--accent)"
           stroke-width="2"
+        />
+        <rect
+          x={activeRect.x + 1}
+          y={activeRect.y + 1}
+          width={Math.max(0, activeRect.width - 2)}
+          height={Math.max(0, activeRect.height - 2)}
+          fill="none"
+          stroke="rgba(255, 255, 255, 0.72)"
+          stroke-width="1"
         />
       {/if}
     </svg>
 
-    {#if activeRect && physDims && physDims.width > 0 && physDims.height > 0}
+    {#if hasSelection && effectiveMode === "rect" && activeRect}
+      {#each HANDLES as h (h.id)}
+        <button
+          type="button"
+          data-ui
+          class="resize-handle"
+          style={`${handleStyle(h.id, activeRect)}cursor:${h.cursor};`}
+          aria-label={`Изменить размер (${h.id})`}
+          onpointerdown={(e) => beginHandleResize(h.id, e)}
+        ></button>
+      {/each}
+    {/if}
+
+    <!-- Top Snipping Tool Acrylic Capsule -->
+    <div class="top-capsule" data-ui>
+      <button
+        type="button"
+        class="capsule-btn"
+        class:active={mode === "rect"}
+        title="Прямоугольная область (L)"
+        onclick={() => {
+          mode = "rect";
+          if (committedSelection) {
+            committedSelection = { rect: committedSelection.rect, mode: "rect" };
+            lassoPoints = [];
+          }
+        }}
+      >
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <rect x="2.5" y="3" width="11" height="10" rx="1.5" stroke-dasharray="2.5 1.8" />
+        </svg>
+        <span>Рамка</span>
+      </button>
+      <button
+        type="button"
+        class="capsule-btn"
+        class:active={mode === "lasso"}
+        title="Произвольная обводка (L или удерживайте Shift)"
+        onclick={() => {
+          mode = "lasso";
+        }}
+      >
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <path d="M5 12c-2.2-.8-3-3.2-2-5.4 1.2-2.6 4.4-3.7 7.1-2.6 2.5 1 3.4 3.7 2 5.9-1 1.6-3 2.3-4.8 1.9" stroke-linecap="round" />
+          <circle cx="5.2" cy="12" r="1.4" />
+        </svg>
+        <span>Обводка</span>
+      </button>
+      <span class="capsule-sep" aria-hidden="true"></span>
+      <button
+        type="button"
+        class="capsule-btn subtle"
+        title="Закрыть оверлей (Esc)"
+        onclick={() => void cancel()}
+      >
+        <kbd class="kbd-badge">Esc</kbd>
+      </button>
+    </div>
+
+    {#if physDims && sizePillPos}
       <div
         class="size-pill"
-        style={`left:${Math.max(8, activeRect.x)}px;top:${Math.max(8, activeRect.y - 28)}px`}
+        bind:clientWidth={sizePillW}
+        bind:clientHeight={sizePillH}
+        style={`left:${sizePillPos.left}px;top:${sizePillPos.top}px;`}
       >
-        {physDims.width} × {physDims.height}
+        {physDims.w} × {physDims.h}
       </div>
     {/if}
 
-    <div class="top-pill" data-ui>
-      <button
-        type="button"
-        class:active={mode === "rect"}
-        onclick={() => {
-          mode = "rect";
-          resetSelection();
-        }}
+    {#if submitError && barPos}
+      <div
+        class="error-pill"
+        data-ui
+        style={`left:${barPos.left}px;top:${Math.max(12, barPos.top - 38)}px;`}
       >
-        Рамка
-      </button>
-      <button
-        type="button"
-        class:active={mode === "lasso"}
-        onclick={() => {
-          mode = "lasso";
-          resetSelection();
-        }}
-      >
-        Обводка (L)
-      </button>
-      <span class="hint">Esc — отмена</span>
-    </div>
+        {submitError}
+      </div>
+    {/if}
 
-    {#if hasSelection}
+    {#if barPos}
       <div
         class="action-bar"
         data-ui
-        bind:this={barEl}
-        style={`left:${barPos.left}px;top:${barPos.top}px`}
+        bind:clientWidth={barW}
+        bind:clientHeight={barH}
+        style={`left:${barPos.left}px;top:${barPos.top}px;`}
       >
-        {#each arm.actions as btn}
-          <button type="button" onclick={() => submitAction(btn)}>
+        {#each arm.actions as btn, idx (btn.label)}
+          {#if isSecondarySeparator(btn, idx, arm.actions)}
+            <span class="bar-divider" aria-hidden="true"></span>
+          {/if}
+          <button
+            type="button"
+            class="bar-btn"
+            class:primary={isPrimaryButton(btn)}
+            disabled={submitting}
+            title={isPrimaryButton(btn) ? "Выполнить по умолчанию (Enter)" : btn.label}
+            onclick={() => void submit(btn.action)}
+          >
+            {#if btn.action.kind === "copy_image"}
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <rect x="5" y="4.5" width="8" height="9" rx="1.3" />
+                <path d="M3.5 11V3.8A1.3 1.3 0 0 1 4.8 2.5H10" stroke-linecap="round" />
+              </svg>
+            {:else if btn.action.kind === "ocr"}
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <path d="M3 4.5h10M8 4.5v7.5M5.5 12h5" stroke-linecap="round" />
+              </svg>
+            {:else if btn.action.kind === "translate"}
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <path d="M2.5 4.5h6M5.5 3v1.5M4 4.5c.4 2.2 1.8 3.8 3.8 4.6M7 4.5c-.4 1.8-1.5 3.4-3.2 4.4" stroke-linecap="round" />
+                <path d="m9.2 13 2.1-5 2.1 5M9.8 11.4h3" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            {:else}
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <circle cx="7" cy="7" r="4" />
+                <path d="m10.2 10.2 2.8 2.8" stroke-linecap="round" />
+              </svg>
+            {/if}
             <span>{btn.label}</span>
-            {#if btn.shortcut}<kbd>{btn.shortcut}</kbd>{/if}
+            {#if btn.shortcut}
+              <kbd class="kbd-badge">{btn.shortcut}</kbd>
+            {/if}
           </button>
         {/each}
       </div>
@@ -343,113 +673,195 @@ onMount(() => {
     background: transparent !important;
     overflow: hidden;
   }
-  .overlay-root {
+
+  .stage {
     position: fixed;
     inset: 0;
-    user-select: none;
     overflow: hidden;
-    background: transparent;
-  }
-  .overlay-root.armed {
+    user-select: none;
     cursor: crosshair;
   }
-  .frozen-frame {
-    position: fixed;
+
+  .stage:not(.armed) {
+    pointer-events: none;
+  }
+
+  .stage.move-cursor {
+    cursor: move;
+  }
+
+  .frame {
+    position: absolute;
     inset: 0;
-    width: 100vw;
-    height: 100vh;
+    width: 100%;
+    height: 100%;
     object-fit: fill;
     pointer-events: none;
   }
-  .mask-svg {
-    position: fixed;
+
+  .dim-svg {
+    position: absolute;
     inset: 0;
-    width: 100vw;
-    height: 100vh;
     pointer-events: none;
   }
-  .top-pill {
-    position: fixed;
+
+  .resize-handle {
+    position: absolute;
+    width: 10px;
+    height: 10px;
+    margin-left: -5px;
+    margin-top: -5px;
+    padding: 0;
+    border-radius: 50%;
+    background: #ffffff;
+    border: 2px solid var(--accent);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+    z-index: 4;
+  }
+
+  .top-capsule {
+    position: absolute;
     top: 14px;
     left: 50%;
     transform: translateX(-50%);
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 5px 8px;
-    border-radius: 999px;
-    background: rgba(15, 17, 23, 0.78);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    backdrop-filter: blur(16px);
-    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+    gap: 4px;
+    padding: 4px;
+    border-radius: var(--radius-md);
+    background: var(--acrylic-bg);
+    border: 1px solid var(--acrylic-border);
+    backdrop-filter: blur(20px) saturate(1.2);
+    box-shadow: var(--shadow-flyout);
+    z-index: 5;
   }
-  .top-pill button {
-    border: 0;
+
+  .capsule-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
     background: transparent;
-    color: #c3c8d4;
-    padding: 5px 11px;
-    border-radius: 999px;
-    font: inherit;
-    font-size: 12px;
+    color: var(--fg-secondary);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
     cursor: pointer;
+    transition:
+      background-color 120ms var(--ease-fluent),
+      color 120ms var(--ease-fluent);
   }
-  .top-pill button.active {
-    background: rgba(138, 180, 255, 0.24);
-    color: #ffffff;
+
+  .capsule-btn:hover {
+    color: var(--fg-primary);
+    background: var(--subtle-hover);
   }
-  .hint {
-    color: #8f96a6;
-    font-size: 11px;
-    padding: 0 8px 0 4px;
+
+  .capsule-btn.active {
+    background: var(--accent);
+    color: var(--text-on-accent);
+    font-weight: 600;
   }
+
+  .capsule-btn.subtle {
+    padding: 4px 6px;
+  }
+
+  .capsule-sep {
+    width: 1px;
+    height: 18px;
+    background: var(--divider);
+    margin: 0 2px;
+  }
+
   .size-pill {
-    position: fixed;
-    padding: 2px 8px;
-    border-radius: 6px;
-    background: rgba(15, 17, 23, 0.85);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    color: #e8eaf0;
+    position: absolute;
+    padding: 3px 8px;
+    border-radius: var(--radius-sm);
+    background: var(--acrylic-bg);
+    border: 1px solid var(--acrylic-border);
+    color: var(--fg-primary);
+    font-family: var(--font-mono);
     font-size: 11px;
-    font-variant-numeric: tabular-nums;
+    line-height: 16px;
     pointer-events: none;
+    box-shadow: var(--shadow-tooltip);
+    z-index: 4;
   }
+
+  .error-pill {
+    position: absolute;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--error-bg);
+    border: 1px solid var(--error-border);
+    color: var(--error-fg);
+    font-size: 12px;
+    backdrop-filter: blur(16px);
+    box-shadow: var(--shadow-tooltip);
+    z-index: 6;
+  }
+
   .action-bar {
-    position: fixed;
+    position: absolute;
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 6px 8px;
-    border-radius: 14px;
-    background: rgba(16, 19, 27, 0.86);
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    backdrop-filter: blur(18px);
-    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+    flex-wrap: wrap;
+    max-width: calc(100vw - 24px);
+    gap: 4px;
+    padding: 5px;
+    border-radius: var(--radius-md);
+    background: var(--acrylic-bg);
+    border: 1px solid var(--acrylic-border);
+    backdrop-filter: blur(22px) saturate(1.25);
+    box-shadow: var(--shadow-flyout);
+    z-index: 5;
   }
-  .action-bar button {
-    display: flex;
+
+  .bar-divider {
+    width: 1px;
+    height: 20px;
+    background: var(--divider);
+    margin: 0 3px;
+  }
+
+  .bar-btn {
+    display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 7px 11px;
-    border-radius: 10px;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    background: rgba(255, 255, 255, 0.06);
-    color: #f1f3f9;
-    font: inherit;
-    font-size: 13px;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-primary);
+    font-family: inherit;
+    font-size: 12.5px;
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
+    transition:
+      background-color 120ms var(--ease-fluent),
+      transform 100ms var(--ease-fluent);
   }
-  .action-bar button:hover {
-    background: rgba(138, 180, 255, 0.24);
-    border-color: rgba(138, 180, 255, 0.5);
+
+  .bar-btn:hover:not(:disabled) {
+    background: var(--subtle-hover);
   }
-  .action-bar kbd {
-    font-family: inherit;
-    font-size: 10px;
-    padding: 1px 5px;
-    border-radius: 5px;
-    background: rgba(255, 255, 255, 0.12);
-    color: #b7bfd1;
+
+  .bar-btn.primary {
+    background: var(--accent);
+    color: var(--text-on-accent);
+    font-weight: 600;
+  }
+
+  .bar-btn.primary:hover:not(:disabled) {
+    filter: brightness(1.06);
+  }
+
+  .bar-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
 </style>
