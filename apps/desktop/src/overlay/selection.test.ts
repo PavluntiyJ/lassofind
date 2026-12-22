@@ -7,12 +7,16 @@ import {
   computeBarPosition,
   computeHandlePosition,
   computeSizePillPosition,
+  exactViewport,
   isUsableSelection,
   matchOverlayShortcut,
   moveCssRect,
   normalizeCssRect,
+  nudgeCssRect,
+  pressesFocusedButton,
   resizeCssRect,
   toPhysicalRect,
+  translatePoints,
 } from "./selection";
 
 const SAMPLE_ACTIONS: ActionButton[] = [
@@ -77,6 +81,48 @@ describe("overlay selection math", () => {
       width: 1180,
       height: 120,
     });
+  });
+
+  it("nudges and resizes by single physical pixels at 150 % scale", () => {
+    const frame = { width: 2560, height: 1440 };
+    const vp = exactViewport({ width: 1707, height: 960 }, frame, 1.5);
+    expect(vp.width).toBeCloseTo(2560 / 1.5, 6);
+    const scale = { x: 1.5, y: 1.5 };
+    let r = { x: 100, y: 100, width: 200, height: 100 };
+    const seen: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      seen.push(toPhysicalRect(r, vp, frame).x);
+      r = nudgeCssRect(r, 1, 0, vp, scale);
+    }
+    expect(seen).toEqual([150, 151, 152, 153]);
+    const wider = resizeCssRect(r, "e", 1 / 1.5, 0, vp, scale);
+    expect(toPhysicalRect(wider, vp, frame).width).toBe(301);
+  });
+
+  it("falls back to the reported viewport when the scale does not match the frame", () => {
+    const inner = { width: 1280, height: 720 };
+    expect(exactViewport(inner, { width: 2560, height: 1440 }, 1)).toEqual(inner);
+  });
+
+  it("moves a lasso outline without changing its shape", () => {
+    const pts = [
+      { x: 0, y: 0 },
+      { x: 10, y: 5 },
+    ];
+    expect(translatePoints(pts, 3, -1)).toEqual([
+      { x: 3, y: -1 },
+      { x: 13, y: 4 },
+    ]);
+  });
+
+  it("leaves Enter and Space to the focused button", () => {
+    const base = { ctrlKey: false, altKey: false, metaKey: false, shiftKey: false };
+    const button = { closest: () => ({}) } as unknown as EventTarget;
+    const page = { closest: () => null } as unknown as EventTarget;
+    expect(pressesFocusedButton({ ...base, code: "Enter" }, button)).toBe(true);
+    expect(pressesFocusedButton({ ...base, code: "Enter" }, page)).toBe(false);
+    expect(pressesFocusedButton({ ...base, code: "Escape" }, button)).toBe(false);
+    expect(pressesFocusedButton({ ...base, code: "KeyT" }, button)).toBe(false);
   });
 
   it("simplifies dense lasso points and computes bounding rect", () => {

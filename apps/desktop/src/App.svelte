@@ -20,23 +20,6 @@ import {
 import { cloneSettings, createPersistQueue } from "./lib/settings-queue";
 import { applyTheme } from "./lib/theme";
 
-const DEFAULT_SETTINGS: Settings = {
-  schemaVersion: 1,
-  hotkey: "Alt+S",
-  resultMode: "browser",
-  theme: "system",
-  drawerWidth: 760,
-  engineOrder: ["yandex", "google_lens", "bing", "saucenao", "tineye"],
-  disabledEngines: ["saucenao", "tineye"],
-  translateProvider: "yandex",
-  translateTarget: "ru",
-  ocrLanguages: ["ru", "en"],
-  webviewProfile: "persistent",
-  launchAtLogin: false,
-  browserOnlyEngines: ["google_lens"],
-  copyOcrText: true,
-};
-
 const COMMON_TARGET_LANGS = [
   { code: "ru", label: "Русский (ru)" },
   { code: "en", label: "Английский (en)" },
@@ -63,6 +46,8 @@ let hotkeyPreview = $state<string | null>(null);
 let hotkeyHint = $state<string | null>(null);
 let capturingHotkey = $state(false);
 let hotkeyInputEl = $state<HTMLInputElement | null>(null);
+
+let resetDialog = $state<HTMLDialogElement | null>(null);
 
 let ocrLanguagesText = $state("");
 let ocrNotice = $state<string | null>(null);
@@ -110,6 +95,8 @@ async function load() {
 onMount(() => {
   let disposed = false;
   let unlistenSettings: (() => void) | undefined;
+  const onFocus = () => void refreshStatus();
+  window.addEventListener("focus", onFocus);
 
   void (async () => {
     const u = await listen<Settings>("settings:changed", (ev) => {
@@ -127,6 +114,7 @@ onMount(() => {
 
   return () => {
     disposed = true;
+    window.removeEventListener("focus", onFocus);
     unlistenSettings?.();
     if (capturingHotkey) {
       void api.hotkeyResume();
@@ -136,6 +124,14 @@ onMount(() => {
     if (waylandTimer) clearTimeout(waylandTimer);
   };
 });
+
+/** The accent colour can change in Windows while this window is open. */
+async function refreshStatus() {
+  const st = await api.status().catch(() => null);
+  if (!st) return;
+  status = st;
+  syncTheme(settings, st);
+}
 
 function showSaveToast(message: string) {
   saveNotice = message;
@@ -384,10 +380,16 @@ async function copyWaylandCmd() {
   }
 }
 
-function resetDefaults() {
-  void persist((s) => {
-    Object.assign(s, cloneSettings(DEFAULT_SETTINGS));
-  });
+async function resetDefaults() {
+  resetDialog?.close();
+  try {
+    const defaults = await api.defaultSettings();
+    await persist((s) => {
+      Object.assign(s, defaults);
+    });
+  } catch (e) {
+    error = String(e);
+  }
 }
 
 function isRequestedTag(tag: string): boolean {
@@ -407,7 +409,7 @@ function isRequestedTag(tag: string): boolean {
         </svg>
       </div>
       <div>
-        <h1 class="type-title">Visual Search</h1>
+        <h1 class="type-subtitle">Visual Search</h1>
         {#if status}
           <p class="type-caption">
             v{status.version} · {status.session}{#if status.supportsMica} · Mica{/if}
@@ -416,9 +418,9 @@ function isRequestedTag(tag: string): boolean {
       </div>
     </div>
     <div class="topbar-actions">
-      {#if saveNotice}
-        <span class="save-pill">{saveNotice}</span>
-      {/if}
+      <span role="status">
+        {#if saveNotice}<span class="save-pill">{saveNotice}</span>{/if}
+      </span>
       <button
         class="fluent-btn-accent"
         type="button"
@@ -442,7 +444,7 @@ function isRequestedTag(tag: string): boolean {
       <div class="fluent-infobar" data-severity="error" role="alert">
         <span>{error}</span>
         <button class="fluent-icon-btn" type="button" aria-label="Скрыть ошибку" onclick={() => (error = null)}>
-          ✕
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" stroke-linecap="round" /></svg>
         </button>
       </div>
     {/if}
@@ -460,7 +462,7 @@ function isRequestedTag(tag: string): boolean {
     {:else}
       <!-- Section 1: Capture & Appearance -->
       <section class="group">
-        <h2 class="type-subtitle group-title">Захват и оформление</h2>
+        <h2 class="type-section group-title">Захват и оформление</h2>
 
         <div class="settings-card">
           <div class="settings-card-main">
@@ -633,7 +635,7 @@ function isRequestedTag(tag: string): boolean {
       <!-- Section 2: Search Engines -->
       <section class="group">
         <div class="group-header">
-          <h2 class="type-subtitle group-title">Поисковики</h2>
+          <h2 class="type-section group-title">Поисковики</h2>
           <span class="type-caption">Порядок задаёт клавиши 1–9 на панели действий</span>
         </div>
 
@@ -654,6 +656,7 @@ function isRequestedTag(tag: string): boolean {
                 <label class="fluent-switch" aria-label={`Включить ${spec.name}`}>
                   <input
                     type="checkbox"
+                    role="switch"
                     checked={enabled}
                     onchange={() => toggleEngine(spec.id)}
                   />
@@ -678,6 +681,7 @@ function isRequestedTag(tag: string): boolean {
                   type="button"
                   class="browser-pill"
                   class:active={browserOnly && !drawerOnly}
+                  aria-pressed={browserOnly && !drawerOnly}
                   disabled={drawerOnly || settings.resultMode === "browser"}
                   title={
                     drawerOnly
@@ -722,7 +726,7 @@ function isRequestedTag(tag: string): boolean {
 
       <!-- Section 3: OCR & Translation -->
       <section class="group">
-        <h2 class="type-subtitle group-title">Распознавание текста (OCR) и перевод</h2>
+        <h2 class="type-section group-title">Распознавание текста (OCR) и перевод</h2>
 
         <div class="settings-card card-stack">
           <div class="card-top-row">
@@ -819,7 +823,7 @@ function isRequestedTag(tag: string): boolean {
               <path d="M4.5 13V4.5A1.5 1.5 0 0 1 6 3h7" stroke-linecap="round" />
             </svg>
             <div class="settings-card-text">
-              <span class="type-body-strong">Автокопирование распознанного текста</span>
+              <span class="type-body-strong" id="copy-ocr-label">Автокопирование распознанного текста</span>
               <span class="type-caption">Сразу помещать текст в буфер обмена после OCR</span>
             </div>
           </div>
@@ -827,6 +831,8 @@ function isRequestedTag(tag: string): boolean {
             <label class="fluent-switch">
               <input
                 type="checkbox"
+                role="switch"
+                aria-labelledby="copy-ocr-label"
                 checked={settings.copyOcrText}
                 onchange={(e) => {
                   const checked = (e.currentTarget as HTMLInputElement).checked;
@@ -891,7 +897,7 @@ function isRequestedTag(tag: string): boolean {
 
       <!-- Section 4: System -->
       <section class="group">
-        <h2 class="type-subtitle group-title">Система</h2>
+        <h2 class="type-section group-title">Система</h2>
 
         <div class="settings-card">
           <div class="settings-card-main">
@@ -899,7 +905,7 @@ function isRequestedTag(tag: string): boolean {
               <path d="M10 3v6.5M6.2 5.4a6 6 0 1 0 7.6 0" stroke-linecap="round" />
             </svg>
             <div class="settings-card-text">
-              <span class="type-body-strong">Запуск вместе с системой</span>
+              <span class="type-body-strong" id="autostart-label">Запуск вместе с системой</span>
               <span class="type-caption">Фоновый старт в трее без показа окна настроек</span>
             </div>
           </div>
@@ -907,6 +913,8 @@ function isRequestedTag(tag: string): boolean {
             <label class="fluent-switch">
               <input
                 type="checkbox"
+                role="switch"
+                aria-labelledby="autostart-label"
                 checked={settings.launchAtLogin}
                 onchange={(e) => {
                   const checked = (e.currentTarget as HTMLInputElement).checked;
@@ -928,7 +936,7 @@ function isRequestedTag(tag: string): boolean {
             class="fluent-btn-subtle"
             type="button"
             disabled={saving}
-            onclick={resetDefaults}
+            onclick={() => resetDialog?.showModal()}
           >
             Сбросить по умолчанию
           </button>
@@ -938,6 +946,23 @@ function isRequestedTag(tag: string): boolean {
     </main>
   </div>
 </div>
+
+<dialog bind:this={resetDialog} class="fluent-dialog" aria-labelledby="reset-title">
+  <div class="fluent-dialog-body">
+    <h2 id="reset-title" class="type-subtitle">Сбросить все настройки?</h2>
+    <p class="type-body">
+      Горячая клавиша, порядок поисковиков, языки OCR, автозапуск и остальные параметры вернутся к
+      исходным. Отменить это нельзя.
+    </p>
+  </div>
+  <div class="fluent-dialog-actions">
+    <button class="fluent-btn" type="button" onclick={() => void resetDefaults()}>Сбросить</button>
+    <!-- svelte-ignore a11y_autofocus -->
+    <button class="fluent-btn-accent" type="button" autofocus onclick={() => resetDialog?.close()}>
+      Отмена
+    </button>
+  </div>
+</dialog>
 
 <style>
   :global(html),
@@ -1054,7 +1079,6 @@ function isRequestedTag(tag: string): boolean {
 
   .hotkey-input {
     width: 176px;
-    font-weight: 500;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1091,9 +1115,8 @@ function isRequestedTag(tag: string): boolean {
     align-items: center;
     padding: 2px 8px;
     border-radius: var(--radius-pill);
-    font-size: 11px;
+    font-size: 12px;
     line-height: 16px;
-    font-weight: 500;
     background: var(--control-bg);
     border: 1px solid var(--stroke-control);
     color: var(--fg-secondary);
@@ -1144,7 +1167,8 @@ function isRequestedTag(tag: string): boolean {
   .cmd-preview {
     display: block;
     font-family: var(--font-mono);
-    font-size: 11.5px;
+    font-size: 12px;
+    line-height: 16px;
     padding: 5px 8px;
     border-radius: var(--radius-sm);
     background: var(--control-bg);
@@ -1164,21 +1188,22 @@ function isRequestedTag(tag: string): boolean {
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 10px 14px;
-    border-radius: var(--radius-md);
+    min-height: 68px;
+    padding: 12px 16px;
+    border-radius: var(--radius-sm);
     background: var(--card-bg);
-    border: 1px solid var(--stroke-surface);
+    border: 1px solid var(--stroke-card);
     transition:
-      background-color 120ms var(--ease-fluent),
-      opacity 120ms var(--ease-fluent);
+      background-color 120ms var(--ease-fluent);
   }
 
   .engine-card:hover {
     background: var(--card-bg-hover);
   }
 
-  .engine-card.disabled {
-    opacity: 0.56;
+  /* The switch shows the state; dimming the card made its text unreadable. */
+  .engine-card.disabled .type-body-strong {
+    color: var(--fg-secondary);
   }
 
   .engine-left {
@@ -1212,12 +1237,12 @@ function isRequestedTag(tag: string): boolean {
     font-family: inherit;
     font-size: 12px;
     line-height: 16px;
-    padding: 4px 10px;
+    min-height: 32px;
+    padding: 4px 11px;
     border-radius: var(--radius-sm);
     background: var(--control-bg);
     border: 1px solid var(--stroke-control);
     color: var(--fg-secondary);
-    cursor: pointer;
     margin-right: 4px;
     transition:
       background-color 120ms var(--ease-fluent),
@@ -1234,12 +1259,18 @@ function isRequestedTag(tag: string): boolean {
     background: var(--info-bg);
     border-color: var(--info-border);
     color: var(--info-fg);
-    font-weight: 600;
   }
 
   .browser-pill:disabled {
     opacity: 0.4;
-    cursor: not-allowed;
+  }
+
+  @media (forced-colors: active) {
+    .browser-pill.active {
+      forced-color-adjust: none;
+      background: Highlight;
+      color: HighlightText;
+    }
   }
 
   .footer {

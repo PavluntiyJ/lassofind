@@ -98,6 +98,9 @@ pub enum TabContent {
         languages: Vec<LanguageTag>,
         #[serde(default, rename = "autoCopied")]
         auto_copied: bool,
+        /// Requested OCR languages that are not installed; the text may be wrong.
+        #[serde(default, rename = "missingLanguages")]
+        missing_languages: Vec<LanguageTag>,
     },
 }
 

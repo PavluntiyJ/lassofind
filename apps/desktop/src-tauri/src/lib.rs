@@ -223,6 +223,7 @@ pub fn run() {
             list_engines,
             trigger_capture,
             settings_store::get_settings,
+            settings_store::default_settings,
             settings_store::set_settings,
             hotkey::hotkey_pause,
             hotkey::hotkey_resume,

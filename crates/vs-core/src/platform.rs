@@ -218,6 +218,27 @@ pub trait HotkeyService: Send {
 #[serde(transparent)]
 pub struct LanguageTag(pub String);
 
+impl LanguageTag {
+    /// Lower-case primary subtag: `en` for `en-US`.
+    pub fn primary(&self) -> String {
+        self.0
+            .split(['-', '_'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+    }
+}
+
+/// Requested languages for which no installed language shares the primary subtag.
+pub fn missing_languages(requested: &[LanguageTag], installed: &[LanguageTag]) -> Vec<LanguageTag> {
+    requested
+        .iter()
+        .filter(|r| !installed.iter().any(|i| i.primary() == r.primary()))
+        .cloned()
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS, schemars::JsonSchema))]
 pub struct OcrWord {
@@ -297,6 +318,18 @@ mod tests {
             "Alt".parse::<Accelerator>(),
             Err(AcceleratorError::KeyCount)
         );
+    }
+
+    #[test]
+    fn reports_missing_languages_by_primary_subtag() {
+        let tags = |l: &[&str]| -> Vec<LanguageTag> {
+            l.iter().map(|t| LanguageTag((*t).into())).collect()
+        };
+        assert_eq!(
+            missing_languages(&tags(&["ru", "en"]), &tags(&["en-US"])),
+            tags(&["ru"])
+        );
+        assert!(missing_languages(&tags(&["ru-RU", "en"]), &tags(&["en-US", "ru"])).is_empty());
     }
 
     #[test]

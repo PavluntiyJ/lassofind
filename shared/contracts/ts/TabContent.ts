@@ -2,4 +2,8 @@
 import type { EngineId } from "./EngineId";
 import type { LanguageTag } from "./LanguageTag";
 
-export type TabContent = { "type": "engine", engineId: EngineId, } | { "type": "text", text: string, engine: string, languages: Array<LanguageTag>, autoCopied: boolean, };
+export type TabContent = { "type": "engine", engineId: EngineId, } | { "type": "text", text: string, engine: string, languages: Array<LanguageTag>, autoCopied: boolean, 
+/**
+ * Requested OCR languages that are not installed; the text may be wrong.
+ */
+missingLanguages: Array<LanguageTag>, };

@@ -56,6 +56,35 @@ export function clampPoint(point: CssPoint, viewport: ViewportSize): CssPoint {
   };
 }
 
+/** Physical pixels per CSS pixel on each axis. */
+export interface PixelScale {
+  x: number;
+  y: number;
+}
+
+const UNIT_SCALE: PixelScale = { x: 1, y: 1 };
+
+/** Nearest CSS coordinate that falls on a physical pixel edge. */
+function snap(v: number, scale: number): number {
+  return Math.round(v * scale) / scale;
+}
+
+/**
+ * Exact CSS size of a window covering `frame`. `innerWidth` is rounded to an
+ * integer (1707 instead of 1706.67 at 150 %), which drifts across the screen.
+ */
+export function exactViewport(inner: ViewportSize, frame: ViewportSize, dpr: number): ViewportSize {
+  const exact = (rounded: number, physical: number) => {
+    const size = dpr > 0 ? physical / dpr : rounded;
+    return Math.abs(size - rounded) <= 1 ? size : rounded;
+  };
+  return { width: exact(inner.width, frame.width), height: exact(inner.height, frame.height) };
+}
+
+export function translatePoints(points: CssPoint[], dx: number, dy: number): CssPoint[] {
+  return points.map((p) => ({ x: p.x + dx, y: p.y + dy }));
+}
+
 export function normalizeCssRect(a: CssPoint, b: CssPoint): CssRect {
   const x = Math.min(a.x, b.x);
   const y = Math.min(a.y, b.y);
@@ -80,26 +109,29 @@ export function moveCssRect(
   dx: number,
   dy: number,
   viewport: ViewportSize,
+  scale: PixelScale = UNIT_SCALE,
 ): CssRect {
   const width = Math.min(origin.width, Math.max(0, viewport.width));
   const height = Math.min(origin.height, Math.max(0, viewport.height));
   const maxX = Math.max(0, viewport.width - width);
   const maxY = Math.max(0, viewport.height - height);
   return {
-    x: Math.round(clamp(origin.x + dx, 0, maxX)),
-    y: Math.round(clamp(origin.y + dy, 0, maxY)),
+    x: clamp(snap(origin.x + dx, scale.x), 0, maxX),
+    y: clamp(snap(origin.y + dy, scale.y), 0, maxY),
     width,
     height,
   };
 }
 
+/** Moves by `dx`/`dy` physical pixels. */
 export function nudgeCssRect(
   rect: CssRect,
   dx: number,
   dy: number,
   viewport: ViewportSize,
+  scale: PixelScale = UNIT_SCALE,
 ): CssRect {
-  return moveCssRect(rect, dx, dy, viewport);
+  return moveCssRect(rect, dx / scale.x, dy / scale.y, viewport, scale);
 }
 
 export function resizeCssRect(
@@ -108,6 +140,7 @@ export function resizeCssRect(
   dx: number,
   dy: number,
   viewport: ViewportSize,
+  scale: PixelScale = UNIT_SCALE,
 ): CssRect {
   let left = origin.x;
   let top = origin.y;
@@ -115,24 +148,27 @@ export function resizeCssRect(
   let bottom = origin.y + origin.height;
 
   if (handle.includes("w")) {
-    left = clamp(origin.x + dx, 0, right - MIN_SELECTION_CSS);
+    left = clamp(snap(origin.x + dx, scale.x), 0, right - MIN_SELECTION_CSS);
   }
   if (handle.includes("e")) {
-    right = clamp(origin.x + origin.width + dx, left + MIN_SELECTION_CSS, viewport.width);
+    right = clamp(
+      snap(origin.x + origin.width + dx, scale.x),
+      left + MIN_SELECTION_CSS,
+      viewport.width,
+    );
   }
   if (handle.includes("n")) {
-    top = clamp(origin.y + dy, 0, bottom - MIN_SELECTION_CSS);
+    top = clamp(snap(origin.y + dy, scale.y), 0, bottom - MIN_SELECTION_CSS);
   }
   if (handle.includes("s")) {
-    bottom = clamp(origin.y + origin.height + dy, top + MIN_SELECTION_CSS, viewport.height);
+    bottom = clamp(
+      snap(origin.y + origin.height + dy, scale.y),
+      top + MIN_SELECTION_CSS,
+      viewport.height,
+    );
   }
 
-  return {
-    x: Math.round(left),
-    y: Math.round(top),
-    width: Math.round(right - left),
-    height: Math.round(bottom - top),
-  };
+  return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
 export function boundingCssRect(points: CssPoint[]): CssRect {
@@ -404,6 +440,13 @@ export function computeHandlePosition(
       ? clamp(rawY, inset, viewport.height - inset)
       : viewport.height / 2;
   return { x, y };
+}
+
+/** Enter and Space on a focused button must press it, not run the default search. */
+export function pressesFocusedButton(e: ShortcutKeyLike, target: EventTarget | null): boolean {
+  const code = resolveKeyCode(e);
+  if (code !== "Enter" && code !== "NumpadEnter" && code !== "Space") return false;
+  return (target as Element | null)?.closest?.("button") != null;
 }
 
 export function matchOverlayShortcut(

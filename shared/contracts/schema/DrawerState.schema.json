@@ -108,6 +108,14 @@
                 "$ref": "#/$defs/LanguageTag"
               }
             },
+            "missingLanguages": {
+              "description": "Requested OCR languages that are not installed; the text may be wrong.",
+              "type": "array",
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/LanguageTag"
+              }
+            },
             "text": {
               "type": "string"
             },

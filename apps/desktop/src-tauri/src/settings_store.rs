@@ -89,6 +89,12 @@ pub(crate) fn get_settings(app: AppHandle) -> Settings {
     current(&app)
 }
 
+/// Factory settings, so the UI does not keep its own copy.
+#[tauri::command]
+pub(crate) fn default_settings() -> Settings {
+    Settings::default()
+}
+
 #[tauri::command]
 pub(crate) fn set_settings(app: AppHandle, mut settings: Settings) -> Result<Settings, String> {
     let accel: Accelerator = settings

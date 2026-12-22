@@ -30,6 +30,7 @@ export const api = {
   availableOcrLanguages: () => invoke<LanguageTag[]>("available_ocr_languages"),
   engines: () => invoke<EngineSpec[]>("list_engines"),
   settings: () => invoke<Settings>("get_settings"),
+  defaultSettings: () => invoke<Settings>("default_settings"),
   setSettings: (settings: Settings) => invoke<Settings>("set_settings", { settings }),
   triggerCapture: () => invoke<void>("trigger_capture"),
   hotkeyPause: () => invoke<void>("hotkey_pause"),

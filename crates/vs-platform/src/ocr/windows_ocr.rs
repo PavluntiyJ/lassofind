@@ -17,9 +17,9 @@
 //!    text beats an English model that turns it into Latin look-alikes), then
 //!    the total number of letters and digits read, then request order.
 //!
-//! For pure Latin text every candidate scores alike and the first requested
-//! language wins; Cyrillic models also read Latin, so `["ru", "en"]` handles
-//! mixed text with the Russian engine.
+//! A Cyrillic winner is then combined with the Latin reading by
+//! [`super::merge`], because a Cyrillic model turns Latin capitals into
+//! look-alikes.
 
 use std::cell::Cell;
 
@@ -30,7 +30,7 @@ use vs_core::platform::{
 };
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
-use windows::Media::Ocr::OcrEngine as WinOcrEngine;
+use windows::Media::Ocr::{OcrEngine as WinOcrEngine, OcrResult as WinOcrResult};
 use windows::Storage::Streams::DataWriter;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::core::HSTRING;
@@ -39,6 +39,8 @@ use windows::core::HSTRING;
 const MAX_CANDIDATES: usize = 3;
 /// Crops shorter than this (in pixels, after upscaling) are enlarged.
 const TARGET_MIN_HEIGHT: u32 = 120;
+/// Taller crops up to this height are doubled: they often hold 11–14 px UI text.
+const DOUBLE_MAX_HEIGHT: u32 = 800;
 /// Upscaling never exceeds this factor.
 const MAX_UPSCALE: f64 = 3.0;
 /// Both dimensions are padded up to this size.
@@ -141,31 +143,49 @@ impl OcrEngine for WindowsOcr {
             engines.push((engine, tag));
         }
 
-        let mut best: Option<(Score, OcrResult)> = None;
-        for (order, (engine, tag)) in engines.iter().enumerate() {
-            let result = run_engine(engine, &bitmap, tag, &prepared, (w, h))?;
+        let mut results = Vec::with_capacity(engines.len());
+        // Start every model first so they run in parallel.
+        let running = engines
+            .iter()
+            .map(|(engine, tag)| {
+                engine
+                    .RecognizeAsync(&bitmap)
+                    .map(|op| (op, tag))
+                    .map_err(|e| werr("RecognizeAsync", e))
+            })
+            .collect::<PlatformResult<Vec<_>>>()?;
+        for (order, (op, tag)) in running.into_iter().enumerate() {
+            let raw = op.get().map_err(|e| werr("OCR", e))?;
+            let result = read_result(&raw, tag, &prepared, (w, h))?;
             let s = score(&result.text(), &tag.0, order);
-            if best.as_ref().is_none_or(|(b, _)| s > *b) {
-                best = Some((s, result));
-            }
+            results.push((s, script_of(&tag.0), order, result));
         }
-        best.map(|(_, r)| r)
-            .ok_or_else(|| PlatformError::Backend("no OCR result".into()))
+        let best = (0..results.len())
+            .max_by_key(|i| results[*i].0)
+            .ok_or_else(|| PlatformError::Backend("no OCR result".into()))?;
+        let (_, script, order, result) = results.swap_remove(best);
+        if script != TagScript::Cyrillic {
+            return Ok(result);
+        }
+        let latin = results
+            .into_iter()
+            .filter(|(_, s, ..)| *s == TagScript::Latin)
+            .min_by_key(|(_, _, o, _)| *o);
+        Ok(match latin {
+            Some((_, _, latin_order, latin)) => {
+                super::merge::merge(result, latin, latin_order < order)
+            }
+            None => result,
+        })
     }
 }
 
-fn run_engine(
-    engine: &WinOcrEngine,
-    bitmap: &SoftwareBitmap,
+fn read_result(
+    result: &WinOcrResult,
     tag: &LanguageTag,
     prepared: &Prepared,
     original: (u32, u32),
 ) -> PlatformResult<OcrResult> {
-    let result = engine
-        .RecognizeAsync(bitmap)
-        .map_err(|e| werr("RecognizeAsync", e))?
-        .get()
-        .map_err(|e| werr("OCR", e))?;
     let mut lines = Vec::new();
     for line in result.Lines().map_err(|e| werr("Lines", e))? {
         let mut words = Vec::new();
@@ -236,7 +256,9 @@ pub(crate) fn plan_scale(w: u32, h: u32, max_dim: u32) -> f64 {
     let (wf, hf) = (f64::from(w.max(1)), f64::from(h.max(1)));
     let mut scale = 1.0;
     if h < TARGET_MIN_HEIGHT {
-        scale = (f64::from(TARGET_MIN_HEIGHT) / hf).min(MAX_UPSCALE);
+        scale = (f64::from(TARGET_MIN_HEIGHT) / hf).clamp(2.0, MAX_UPSCALE);
+    } else if h <= DOUBLE_MAX_HEIGHT {
+        scale = 2.0;
     }
     let longest = wf.max(hf) * scale;
     let limit = f64::from(max_dim.saturating_sub(2 * MIN_DIMENSION).max(MIN_DIMENSION));
@@ -359,16 +381,32 @@ fn is_cjk(c: char) -> bool {
     matches!(c, '\u{3040}'..='\u{30FF}' | '\u{3400}'..='\u{9FFF}' | '\u{AC00}'..='\u{D7AF}')
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TagScript {
+    Cyrillic,
+    Cjk,
+    Latin,
+    Other,
+}
+
+fn script_of(tag: &str) -> TagScript {
+    let lower = tag.to_ascii_lowercase();
+    if lower.contains("-latn") {
+        return TagScript::Latin;
+    }
+    match lower.split(['-', '_']).next().unwrap_or("") {
+        "ru" | "uk" | "be" | "bg" | "kk" | "sr" | "mk" | "mn" => TagScript::Cyrillic,
+        "zh" | "ja" | "ko" => TagScript::Cjk,
+        "ar" | "el" | "he" | "hi" | "th" => TagScript::Other,
+        _ => TagScript::Latin,
+    }
+}
+
 pub(crate) fn score(text: &str, tag: &str, order: usize) -> Score {
-    let primary = tag
-        .split(['-', '_'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let native: fn(char) -> bool = match primary.as_str() {
-        "ru" | "uk" | "be" | "bg" | "kk" | "sr" | "mk" | "mn" => is_cyrillic,
-        "zh" | "ja" | "ko" => is_cjk,
-        _ => |_| false,
+    let native: fn(char) -> bool = match script_of(tag) {
+        TagScript::Cyrillic => is_cyrillic,
+        TagScript::Cjk => is_cjk,
+        TagScript::Latin | TagScript::Other => |_| false,
     };
     Score {
         native_script: text.chars().filter(|c| native(*c)).count(),
@@ -473,7 +511,8 @@ mod tests {
     fn scale_plan() {
         assert!((plan_scale(500, 30, 10_000) - 3.0).abs() < 1e-9);
         assert!((plan_scale(500, 60, 10_000) - 2.0).abs() < 1e-9);
-        assert!((plan_scale(500, 400, 10_000) - 1.0).abs() < 1e-9);
+        assert!((plan_scale(500, 400, 10_000) - 2.0).abs() < 1e-9);
+        assert!((plan_scale(2560, 1440, 10_000) - 1.0).abs() < 1e-9);
         let s = plan_scale(20_000, 400, 10_000);
         assert!(20_000.0 * s <= 10_000.0 && s < 1.0);
     }
@@ -556,6 +595,11 @@ mod tests {
             eprintln!("ru+en latin: {:?} via {:?}", r.text(), r.languages);
             assert_eq!(norm(&r.text()), "Visual Search 2026");
             if has("en") {
+                let caps = "COPE MAP CATCH Settings";
+                let r = ocr
+                    .recognize(&render(caps, 32), &[tag("ru"), tag("en")])
+                    .expect("caps");
+                assert_eq!(norm(&r.text()), caps, "via {:?}", r.languages);
                 let r = ocr
                     .recognize(&render("Привет мир", 32), &[tag("en"), tag("ru")])
                     .expect("cyr");

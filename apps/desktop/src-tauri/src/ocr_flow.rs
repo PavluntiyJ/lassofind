@@ -3,6 +3,7 @@
 use tauri::AppHandle;
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_opener::OpenerExt;
+use vs_core::platform::missing_languages;
 use vs_core::translate::{TranslateAction, translate_action};
 
 use crate::actions::Captured;
@@ -35,12 +36,19 @@ pub(crate) fn run(app: &AppHandle, captured: &Captured, translate: bool) -> Resu
     if translate {
         open_translator(app, &text)
     } else {
+        let installed = engine.available_languages().unwrap_or_default();
+        let missing = if installed.is_empty() {
+            Vec::new()
+        } else {
+            missing_languages(&settings.ocr_languages, &installed)
+        };
         crate::drawer::show_text(
             app,
             text,
             engine.name().to_owned(),
             result.languages,
             settings.copy_ocr_text,
+            missing,
             &captured.monitor,
         )
     }

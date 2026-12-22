@@ -37,7 +37,8 @@ unwrap_used = "warn"
 [profile.release]
 codegen-units = 1
 lto = true
-opt-level = "s"
+# Pixel loops (frame conversion, JPEG) are up to 6x slower with "s".
+opt-level = 3
 panic = "abort"
 strip = true
 

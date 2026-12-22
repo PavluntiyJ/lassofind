@@ -2,7 +2,9 @@
 //! DWM backdrop / corner-preference hooks. Non-Windows platforms return safe
 //! no-op fallbacks.
 
-/// Accent colours resolved from the OS theme.
+/// Accent fills resolved from the OS theme, as WinUI picks them:
+/// `accent` is `SystemAccentColorDark1` (light theme) and `accent_light` is
+/// `SystemAccentColorLight2` (dark theme).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SystemAccentRgb {
     pub accent: (u8, u8, u8),
@@ -49,10 +51,9 @@ mod imp {
 
     pub fn system_accent() -> Option<SystemAccentRgb> {
         let ui = UISettings::new().ok()?;
-        let accent = ui.GetColorValue(UIColorType::Accent).ok()?;
-        let light = ui
-            .GetColorValue(UIColorType::AccentLight2)
-            .unwrap_or(accent);
+        let base = ui.GetColorValue(UIColorType::Accent).ok()?;
+        let accent = ui.GetColorValue(UIColorType::AccentDark1).unwrap_or(base);
+        let light = ui.GetColorValue(UIColorType::AccentLight2).unwrap_or(base);
         Some(SystemAccentRgb {
             accent: (accent.R, accent.G, accent.B),
             accent_light: (light.R, light.G, light.B),

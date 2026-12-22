@@ -16,18 +16,22 @@ import {
   computeBarPosition,
   computeHandlePosition,
   computeSizePillPosition,
+  exactViewport,
   isUsableSelection,
   matchOverlayShortcut,
   moveCssRect,
   normalizeCssRect,
   nudgeCssRect,
+  pressesFocusedButton,
   type ResizeHandle,
   resizeCssRect,
+  toPhysicalRect,
+  translatePoints,
 } from "./selection";
 
 type Interaction =
   | { kind: "draw"; start: CssPoint; useLasso: boolean }
-  | { kind: "move"; start: CssPoint; origin: CssRect }
+  | { kind: "move"; start: CssPoint; origin: CssRect; lasso: CssPoint[] }
   | { kind: "resize"; handle: ResizeHandle; start: CssPoint; origin: CssRect };
 
 const HANDLES: { id: ResizeHandle; cursor: string }[] = [
@@ -78,14 +82,15 @@ const hasSelection = $derived(
   interaction === null && activeRect !== null && isUsableSelection(activeRect),
 );
 
+const pxScale = $derived({
+  x: viewportW > 0 ? frameSize.width / viewportW : 1,
+  y: viewportH > 0 ? frameSize.height / viewportH : 1,
+});
+
 const physDims = $derived.by(() => {
   if (!activeRect) return null;
-  const sx = viewportW > 0 ? frameSize.width / viewportW : 1;
-  const sy = viewportH > 0 ? frameSize.height / viewportH : 1;
-  return {
-    w: Math.round(activeRect.width * sx),
-    h: Math.round(activeRect.height * sy),
-  };
+  const r = toPhysicalRect(activeRect, { width: viewportW, height: viewportH }, frameSize);
+  return { w: r.width, h: r.height };
 });
 
 const barPos = $derived.by(() => {
@@ -124,6 +129,16 @@ const primaryAction = $derived.by((): ActionKind | null => {
   return first ? first.action : null;
 });
 
+function syncViewport() {
+  const exact = exactViewport(
+    { width: window.innerWidth, height: window.innerHeight },
+    frameSize,
+    window.devicePixelRatio,
+  );
+  viewportW = exact.width;
+  viewportH = exact.height;
+}
+
 function clearSelectionState() {
   interaction = null;
   dragUsesLasso = false;
@@ -144,8 +159,7 @@ function applyArmPayload(payload: OverlayArm) {
   mode = "rect";
   arm = payload;
   frameSize = { width: payload.monitor.bounds.width, height: payload.monitor.bounds.height };
-  viewportW = window.innerWidth;
-  viewportH = window.innerHeight;
+  syncViewport();
 }
 
 async function cancel() {
@@ -184,8 +198,7 @@ function onFrameReady(e: Event) {
   if (img.naturalWidth > 0 && img.naturalHeight > 0) {
     frameSize = { width: img.naturalWidth, height: img.naturalHeight };
   }
-  viewportW = window.innerWidth;
-  viewportH = window.innerHeight;
+  syncViewport();
   if (arm) {
     void api.overlayReady(arm.epoch, win.label);
   }
@@ -199,6 +212,11 @@ function onFrameError() {
 
 function pointFromEvent(e: PointerEvent): CssPoint {
   return clampPoint({ x: e.clientX, y: e.clientY }, { width: viewportW, height: viewportH });
+}
+
+/** Mouse clicks must not leave focus on a button, or Enter would press it again. */
+function keepFocus(e: MouseEvent) {
+  e.preventDefault();
 }
 
 function pointInsideRect(pt: CssPoint, r: CssRect): boolean {
@@ -237,6 +255,7 @@ function onPointerDown(e: PointerEvent) {
       kind: "move",
       start: pt,
       origin: committedSelection.rect,
+      lasso: lassoPoints,
     };
     dragRect = committedSelection.rect;
     return;
@@ -263,12 +282,9 @@ function onPointerMove(e: PointerEvent) {
   const vp = { width: viewportW, height: viewportH };
 
   if (interaction.kind === "move") {
-    dragRect = moveCssRect(
-      interaction.origin,
-      pt.x - interaction.start.x,
-      pt.y - interaction.start.y,
-      vp,
-    );
+    const { origin, start, lasso } = interaction;
+    dragRect = moveCssRect(origin, pt.x - start.x, pt.y - start.y, vp, pxScale);
+    lassoPoints = translatePoints(lasso, dragRect.x - origin.x, dragRect.y - origin.y);
     return;
   }
   if (interaction.kind === "resize") {
@@ -278,6 +294,7 @@ function onPointerMove(e: PointerEvent) {
       pt.x - interaction.start.x,
       pt.y - interaction.start.y,
       vp,
+      pxScale,
     );
     return;
   }
@@ -299,9 +316,9 @@ function finishPointerInteraction(e: PointerEvent) {
   interaction = null;
 
   if (current.kind === "move" || current.kind === "resize") {
-    if (dragRect && isUsableSelection(dragRect)) {
-      committedSelection = { rect: dragRect, mode: "rect" };
-      lassoPoints = [];
+    // Only rectangles have resize handles; a moved lasso keeps its outline.
+    if (dragRect && committedSelection && isUsableSelection(dragRect)) {
+      committedSelection = { rect: dragRect, mode: committedSelection.mode };
     }
     dragRect = null;
     return;
@@ -334,7 +351,7 @@ function onContextMenu(e: MouseEvent) {
 }
 
 function onKeyDown(e: KeyboardEvent) {
-  if (!arm) return;
+  if (!arm || pressesFocusedButton(e, e.target)) return;
   if (e.ctrlKey && resolveKeyCode(e) === "KeyR") {
     e.preventDefault();
     return;
@@ -361,14 +378,11 @@ function onKeyDown(e: KeyboardEvent) {
       return;
     case "nudge":
       if (committedSelection) {
-        committedSelection = {
-          rect: nudgeCssRect(committedSelection.rect, match.dx, match.dy, {
-            width: viewportW,
-            height: viewportH,
-          }),
-          mode: "rect",
-        };
-        lassoPoints = [];
+        const from = committedSelection.rect;
+        const vp = { width: viewportW, height: viewportH };
+        const rect = nudgeCssRect(from, match.dx, match.dy, vp, pxScale);
+        lassoPoints = translatePoints(lassoPoints, rect.x - from.x, rect.y - from.y);
+        committedSelection = { rect, mode: committedSelection.mode };
       }
       return;
     case "action":
@@ -396,14 +410,23 @@ function handleStyle(id: ResizeHandle, rect: CssRect): string {
 onMount(() => {
   applyTheme("dark");
   let disposed = false;
+  let theme: Settings["theme"] = "dark";
   let cachedStatus: AppStatus | null = null;
+  const syncTheme = () =>
+    applyTheme(theme, {
+      accentHex: cachedStatus?.accentHex ?? null,
+      accentLightHex: cachedStatus?.accentLightHex ?? null,
+    });
+  // The accent colour can change in Windows between captures.
+  const refreshAccent = async () => {
+    const st = await api.status().catch(() => null);
+    if (disposed || !st) return;
+    cachedStatus = st;
+    syncTheme();
+  };
   const unlisteners: (() => void)[] = [];
 
-  const onResize = () => {
-    viewportW = window.innerWidth;
-    viewportH = window.innerHeight;
-  };
-  window.addEventListener("resize", onResize);
+  window.addEventListener("resize", syncViewport);
   window.addEventListener("keydown", onKeyDown);
 
   void (async () => {
@@ -411,10 +434,8 @@ onMount(() => {
       const [s, st] = await Promise.all([api.settings(), api.status().catch(() => null)]);
       if (!disposed) {
         cachedStatus = st;
-        applyTheme(s.theme, {
-          accentHex: st?.accentHex ?? null,
-          accentLightHex: st?.accentLightHex ?? null,
-        });
+        theme = s.theme;
+        syncTheme();
       }
     } catch {
       // Fallback dark theme already applied.
@@ -422,14 +443,14 @@ onMount(() => {
 
     const uSettings = await listen<Settings>("settings:changed", (ev) => {
       if (!disposed) {
-        applyTheme(ev.payload.theme, {
-          accentHex: cachedStatus?.accentHex ?? null,
-          accentLightHex: cachedStatus?.accentLightHex ?? null,
-        });
+        theme = ev.payload.theme;
+        syncTheme();
       }
     });
     const uArm = await win.listen<OverlayArm>("overlay:arm", (ev) => {
-      if (!disposed) applyArmPayload(ev.payload);
+      if (disposed) return;
+      applyArmPayload(ev.payload);
+      void refreshAccent();
     });
     const uDisarm = await win.listen("overlay:disarm", () => {
       if (!disposed) resetArmState();
@@ -455,7 +476,7 @@ onMount(() => {
 
   return () => {
     disposed = true;
-    window.removeEventListener("resize", onResize);
+    window.removeEventListener("resize", syncViewport);
     window.removeEventListener("keydown", onKeyDown);
     for (const u of unlisteners) u();
   };
@@ -548,6 +569,8 @@ onMount(() => {
           type="button"
           data-ui
           class="resize-handle"
+          tabindex="-1"
+          onmousedown={keepFocus}
           style={`${handleStyle(h.id, activeRect)}cursor:${h.cursor};`}
           aria-label={`Изменить размер (${h.id})`}
           onpointerdown={(e) => beginHandleResize(h.id, e)}
@@ -556,11 +579,12 @@ onMount(() => {
     {/if}
 
     <!-- Top Snipping Tool Acrylic Capsule -->
-    <div class="top-capsule" data-ui>
+    <div class="top-capsule" data-ui role="toolbar" tabindex="-1" aria-label="Режим выделения" onmousedown={keepFocus}>
       <button
         type="button"
         class="capsule-btn"
         class:active={mode === "rect"}
+        aria-pressed={mode === "rect"}
         title="Прямоугольная область (L)"
         onclick={() => {
           mode = "rect";
@@ -579,6 +603,7 @@ onMount(() => {
         type="button"
         class="capsule-btn"
         class:active={mode === "lasso"}
+        aria-pressed={mode === "lasso"}
         title="Произвольная обводка (L или удерживайте Shift)"
         onclick={() => {
           mode = "lasso";
@@ -595,6 +620,7 @@ onMount(() => {
         type="button"
         class="capsule-btn subtle"
         title="Закрыть оверлей (Esc)"
+        aria-label="Закрыть оверлей"
         onclick={() => void cancel()}
       >
         <kbd class="kbd-badge">Esc</kbd>
@@ -616,6 +642,7 @@ onMount(() => {
       <div
         class="error-pill"
         data-ui
+        role="alert"
         style={`left:${barPos.left}px;top:${Math.max(12, barPos.top - 38)}px;`}
       >
         {submitError}
@@ -626,6 +653,10 @@ onMount(() => {
       <div
         class="action-bar"
         data-ui
+        role="toolbar"
+        tabindex="-1"
+        aria-label="Действия с выделением"
+        onmousedown={keepFocus}
         bind:clientWidth={barW}
         bind:clientHeight={barH}
         style={`left:${barPos.left}px;top:${barPos.top}px;`}
@@ -746,15 +777,16 @@ onMount(() => {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 5px 10px;
+    min-height: 32px;
+    padding: 4px 11px 5px;
     border-radius: var(--radius-sm);
     border: 1px solid transparent;
     background: transparent;
     color: var(--fg-secondary);
     font-family: inherit;
-    font-size: 12.5px;
-    font-weight: 500;
-    cursor: pointer;
+    font-size: 14px;
+    line-height: 20px;
+    cursor: default;
     transition:
       background-color 120ms var(--ease-fluent),
       color 120ms var(--ease-fluent);
@@ -768,7 +800,6 @@ onMount(() => {
   .capsule-btn.active {
     background: var(--accent);
     color: var(--text-on-accent);
-    font-weight: 600;
   }
 
   .capsule-btn.subtle {
@@ -790,7 +821,7 @@ onMount(() => {
     border: 1px solid var(--acrylic-border);
     color: var(--fg-primary);
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: 12px;
     line-height: 16px;
     pointer-events: none;
     box-shadow: var(--shadow-tooltip);
@@ -801,11 +832,11 @@ onMount(() => {
     position: absolute;
     padding: 6px 10px;
     border-radius: var(--radius-sm);
-    background: var(--error-bg);
+    /* Opaque base: the screenshot below can be any colour. */
+    background: linear-gradient(var(--error-bg), var(--error-bg)), var(--bg-solid);
     border: 1px solid var(--error-border);
     color: var(--error-fg);
     font-size: 12px;
-    backdrop-filter: blur(16px);
     box-shadow: var(--shadow-tooltip);
     z-index: 6;
   }
@@ -837,15 +868,16 @@ onMount(() => {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 6px 10px;
+    min-height: 32px;
+    padding: 4px 11px 5px;
     border-radius: var(--radius-sm);
     border: 1px solid transparent;
     background: transparent;
     color: var(--fg-primary);
     font-family: inherit;
-    font-size: 12.5px;
-    font-weight: 500;
-    cursor: pointer;
+    font-size: 14px;
+    line-height: 20px;
+    cursor: default;
     white-space: nowrap;
     transition:
       background-color 120ms var(--ease-fluent),
@@ -859,15 +891,23 @@ onMount(() => {
   .bar-btn.primary {
     background: var(--accent);
     color: var(--text-on-accent);
-    font-weight: 600;
   }
 
   .bar-btn.primary:hover:not(:disabled) {
-    filter: brightness(1.06);
+    background: color-mix(in srgb, var(--accent) 90%, transparent);
+  }
+
+  @media (forced-colors: active) {
+    .capsule-btn.active,
+    .bar-btn.primary {
+      forced-color-adjust: none;
+      background: Highlight;
+      color: HighlightText;
+    }
   }
 
   .bar-btn:disabled {
     opacity: 0.45;
-    cursor: not-allowed;
+    cursor: default;
   }
 </style>

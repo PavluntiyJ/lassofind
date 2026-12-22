@@ -5,6 +5,8 @@
 //!   language data (`tesseract-ocr`, `tesseract-ocr-rus`).
 //! * Windows: `Windows.Media.Ocr` (WinRT), see `windows_ocr`.
 
+#[cfg(any(windows, test))]
+mod merge;
 mod tesseract_cli;
 #[cfg(windows)]
 mod windows_ocr;

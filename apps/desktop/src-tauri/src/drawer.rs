@@ -29,7 +29,7 @@ use crate::actions::Captured;
 
 const DRAWER_WINDOW: &str = "drawer";
 const DRAWER_UI_WEBVIEW: &str = "drawer-ui";
-const DEFAULT_CHROME_HEIGHT: f64 = 78.0;
+const DEFAULT_CHROME_HEIGHT: f64 = 84.0;
 const MIN_CHROME_HEIGHT: f64 = 38.0;
 const TEXT_TAB_ID: &str = "ocr";
 const ERROR_TAB_ID: &str = "error";
@@ -141,6 +141,7 @@ impl DrawerModel {
         engine: String,
         languages: Vec<LanguageTag>,
         auto_copied: bool,
+        missing_languages: Vec<LanguageTag>,
     ) {
         self.upsert_text_tab(
             TEXT_TAB_ID,
@@ -150,6 +151,7 @@ impl DrawerModel {
                 engine,
                 languages,
                 auto_copied,
+                missing_languages,
             },
             TabStatus::Ready,
         );
@@ -164,6 +166,7 @@ impl DrawerModel {
                 engine: "Visual Search".into(),
                 languages: Vec::new(),
                 auto_copied: false,
+                missing_languages: Vec::new(),
             },
             TabStatus::Error { message },
         );
@@ -786,12 +789,14 @@ pub(crate) fn open_engine(
 }
 
 /// Shows recognised text in the drawer's text tab.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn show_text(
     app: &AppHandle,
     text: String,
     engine: String,
     languages: Vec<LanguageTag>,
     auto_copied: bool,
+    missing_languages: Vec<LanguageTag>,
     near: &MonitorInfo,
 ) -> Result<(), String> {
     let (tx, rx) = mpsc::sync_channel(1);
@@ -803,7 +808,7 @@ pub(crate) fn show_text(
             {
                 let rt = app_h.state::<DrawerRuntime>();
                 let mut model = rt.model.lock().map_err(|_| "drawer lock poisoned")?;
-                model.open_text_tab(text, engine, languages, auto_copied);
+                model.open_text_tab(text, engine, languages, auto_copied, missing_languages);
             }
             relayout(&app_h)?;
             emit_state(&app_h);
@@ -1047,6 +1052,7 @@ mod tests {
             "windows-media-ocr".into(),
             vec![LanguageTag("ru".into())],
             true,
+            Vec::new(),
         );
         assert_eq!(model.active_id(), Some("ocr"));
         assert!(!model.active_shows_engine_webview());

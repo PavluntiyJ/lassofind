@@ -2,15 +2,16 @@ import type { ThemePreference } from "$contracts";
 
 let mediaCleanup: (() => void) | null = null;
 
-function isLightHex(hex: string): boolean {
+/** White while it is readable on `hex` (WCAG AA, 4.5:1), as WinUI does; otherwise black. */
+export function textOnAccent(hex: string): "#000000" | "#ffffff" {
   const clean = hex.replace("#", "");
-  if (clean.length !== 6) return false;
-  const r = Number.parseInt(clean.slice(0, 2), 16);
-  const g = Number.parseInt(clean.slice(2, 4), 16);
-  const b = Number.parseInt(clean.slice(4, 6), 16);
-  // Relative sRGB luminance check for crisp black/white foreground on accent buttons.
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.62;
+  if (clean.length !== 6) return "#ffffff";
+  const [r = 0, g = 0, b = 0] = [0, 2, 4].map((i) => {
+    const v = Number.parseInt(clean.slice(i, i + 2), 16) / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return 1.05 / (luminance + 0.05) >= 4.5 ? "#ffffff" : "#000000";
 }
 
 export function resolveThemeMode(pref: ThemePreference): "dark" | "light" {
@@ -43,7 +44,7 @@ export function applyTheme(pref: ThemePreference, options: ThemeOptions = {}): "
     const chosenAccent =
       mode === "dark" ? (options.accentLightHex ?? "#60cdff") : (options.accentHex ?? "#005fb8");
     root.style.setProperty("--accent", chosenAccent);
-    root.style.setProperty("--text-on-accent", isLightHex(chosenAccent) ? "#000000" : "#ffffff");
+    root.style.setProperty("--text-on-accent", textOnAccent(chosenAccent));
     return mode;
   };
 

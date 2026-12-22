@@ -75,6 +75,32 @@ async function selectTab(id: string) {
   await api.drawerSelectTab(id);
 }
 
+/** WinUI TabView keys: arrows, Home and End move between tabs, Delete closes. */
+async function onTabKeyDown(e: KeyboardEvent, id: string) {
+  if (e.altKey || e.ctrlKey || e.metaKey) return;
+  const i = drawer.tabs.findIndex((t) => t.id === id);
+  const last = drawer.tabs.length - 1;
+  const target = {
+    ArrowRight: i === last ? 0 : i + 1,
+    ArrowLeft: i === 0 ? last : i - 1,
+    Home: 0,
+    End: last,
+  }[e.key];
+  if (target !== undefined) {
+    e.preventDefault();
+    const next = drawer.tabs[target];
+    if (!next) return;
+    tabsEl?.querySelectorAll<HTMLElement>("[role=tab]")[target]?.focus();
+    await selectTab(next.id);
+  } else if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    await selectTab(id);
+  } else if (e.key === "Delete") {
+    e.preventDefault();
+    await closeTab(id);
+  }
+}
+
 async function closeTab(id: string, ev?: MouseEvent) {
   ev?.stopPropagation();
   actionError = null;
@@ -131,6 +157,15 @@ async function copyOcr() {
       copied = false;
       copyTimer = null;
     }, 1600);
+  } catch (e) {
+    actionError = String(e);
+  }
+}
+
+async function openLanguageSettings() {
+  actionError = null;
+  try {
+    await api.openLanguageSettings();
   } catch (e) {
     actionError = String(e);
   }
@@ -218,7 +253,19 @@ onMount(() => {
   applyTheme("dark");
   let disposed = false;
   const unlisteners: (() => void)[] = [];
+  // The accent colour can change in Windows while the drawer is open.
+  const onFocus = () => {
+    void api
+      .status()
+      .then((st) => {
+        if (disposed) return;
+        status = st;
+        syncTheme(settings, st);
+      })
+      .catch(() => undefined);
+  };
   window.addEventListener("keydown", onKeyDown);
+  window.addEventListener("focus", onFocus);
 
   void (async () => {
     const uState = await listen<DrawerState>("drawer:state", (ev) => {
@@ -261,6 +308,7 @@ onMount(() => {
   return () => {
     disposed = true;
     window.removeEventListener("keydown", onKeyDown);
+    window.removeEventListener("focus", onFocus);
     if (copyTimer) clearTimeout(copyTimer);
     for (const u of unlisteners) u();
   };
@@ -271,21 +319,25 @@ onMount(() => {
   <div class="chrome" bind:clientHeight={chromeH}>
     <!-- WinUI 3 TabView Strip -->
     <div class="tabstrip" data-tauri-drag-region>
-      <div class="tabs" bind:this={tabsEl} onwheel={onTabsWheel}>
+      <div
+        class="tabs"
+        role="tablist"
+        aria-label="Результаты"
+        bind:this={tabsEl}
+        onwheel={onTabsWheel}
+      >
         {#each drawer.tabs as tab (tab.id)}
           <div
             class="tab"
             class:active={tab.id === drawer.active}
             role="tab"
-            tabindex="0"
+            tabindex={tab.id === drawer.active ? 0 : -1}
             aria-selected={tab.id === drawer.active}
             onclick={() => void selectTab(tab.id)}
             onauxclick={(e) => {
               if (e.button === 1) void closeTab(tab.id, e);
             }}
-            onkeydown={(e) => {
-              if (e.key === "Enter" || e.key === " ") void selectTab(tab.id);
-            }}
+            onkeydown={(e) => void onTabKeyDown(e, tab.id)}
           >
             {#if tab.status.state === "loading"}
               <span class="dot loading" title="Загрузка"></span>
@@ -298,10 +350,12 @@ onMount(() => {
             <button
               type="button"
               class="tab-close"
+              tabindex="-1"
+              title="Закрыть вкладку (Ctrl+W)"
               aria-label={`Закрыть вкладку ${tab.title}`}
               onclick={(e) => void closeTab(tab.id, e)}
             >
-              ✕
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" stroke-linecap="round" /></svg>
             </button>
           </div>
         {/each}
@@ -504,7 +558,7 @@ onMount(() => {
               aria-label="Скрыть уведомление"
               onclick={() => void api.drawerDismissBlock(activeTab.id)}
             >
-              ✕
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" stroke-linecap="round" /></svg>
             </button>
           </div>
         </div>
@@ -521,7 +575,7 @@ onMount(() => {
             aria-label="Закрыть"
             onclick={() => (actionError = null)}
           >
-            ✕
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" stroke-linecap="round" /></svg>
           </button>
         </div>
       </div>
@@ -598,7 +652,24 @@ onMount(() => {
         <span class="type-caption">{textStats.words} сл. · {textStats.chars} симв.</span>
       </div>
 
+      {#if activeTab.content.missingLanguages.length > 0}
+        <div class="fluent-infobar" data-severity="warning" role="status">
+          <span>
+            Не установлен язык распознавания: {activeTab.content.missingLanguages.join(", ")}. Текст на
+            нём мог распознаться с ошибками.
+          </span>
+          <button
+            type="button"
+            class="fluent-btn infobar-btn"
+            onclick={() => void openLanguageSettings()}
+          >
+            Параметры языка
+          </button>
+        </div>
+      {/if}
+
       <textarea
+        aria-label="Распознанный текст"
         class="fluent-textarea ocr-textarea"
         bind:value={editableText}
         spellcheck="false"
@@ -685,21 +756,26 @@ onMount(() => {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    max-width: 170px;
+    max-width: 200px;
     min-width: 72px;
     height: 32px;
-    padding: 0 8px 0 10px;
-    border-radius: 6px 6px 0 0;
+    padding: 0 4px 0 10px;
+    border-radius: var(--radius-md) var(--radius-md) 0 0;
     border: 1px solid transparent;
     border-bottom: none;
     background: transparent;
     color: var(--fg-secondary);
-    font-size: 12.5px;
-    cursor: pointer;
+    font-size: 12px;
     flex-shrink: 0;
     transition:
       background-color 120ms var(--ease-fluent),
       color 120ms var(--ease-fluent);
+  }
+
+  /* The strip clips overflow, so the focus ring is drawn inside. */
+  .tab:focus-visible {
+    outline-offset: -2px;
+    box-shadow: none;
   }
 
   .tab:hover {
@@ -724,14 +800,12 @@ onMount(() => {
     margin-left: auto;
     border: none;
     background: transparent;
-    color: inherit;
-    opacity: 0.65;
-    width: 18px;
-    height: 18px;
+    color: var(--fg-secondary);
+    width: 32px;
+    height: 24px;
     padding: 0;
     border-radius: var(--radius-sm);
-    font-size: 10px;
-    cursor: pointer;
+    font-size: 12px;
     display: grid;
     place-items: center;
   }
@@ -825,24 +899,25 @@ onMount(() => {
     align-items: center;
     gap: 1px;
     flex-shrink: 0;
-    padding: 1px;
     border-radius: var(--radius-sm);
     background: var(--control-bg);
     border: 1px solid var(--stroke-control);
   }
 
   .zoom-btn {
-    width: 22px;
-    height: 22px;
-    font-size: 13px;
+    width: 32px;
+    height: 30px;
+    min-height: 30px;
+    font-size: 14px;
     line-height: 1;
   }
 
   .zoom-reset {
     min-width: 42px;
-    height: 22px;
+    height: 30px;
+    min-height: 30px;
     padding: 0 5px;
-    font-size: 11px;
+    font-size: 12px;
     font-variant-numeric: tabular-nums;
     color: var(--fg-secondary);
   }
@@ -872,8 +947,7 @@ onMount(() => {
   }
 
   .ext-mark {
-    opacity: 0.7;
-    font-size: 11px;
+    font-size: 12px;
   }
 
   .chrome-banner {
@@ -883,8 +957,8 @@ onMount(() => {
 
   .banner-text {
     min-width: 0;
-    font-size: 12.5px;
-    line-height: 18px;
+    font-size: 14px;
+    line-height: 20px;
   }
 
   .banner-actions {
@@ -953,6 +1027,23 @@ onMount(() => {
     flex-wrap: wrap;
   }
 
+  .infobar-btn {
+    flex-shrink: 0;
+  }
+
+  @media (forced-colors: active) {
+    .tab.active {
+      forced-color-adjust: none;
+      background: Highlight;
+      color: HighlightText;
+    }
+
+    .dot {
+      forced-color-adjust: none;
+      background: Highlight;
+    }
+  }
+
   .ocr-pane {
     overflow: hidden;
   }
@@ -973,7 +1064,7 @@ onMount(() => {
   }
 
   .meta-pill {
-    font-size: 11px;
+    font-size: 12px;
     line-height: 16px;
     padding: 1px 7px;
     border-radius: var(--radius-pill);

@@ -617,13 +617,21 @@ pub(crate) fn start_capture(app: &AppHandle) {
         reconcile_layout(&app, &layout);
 
         // Pre-encode BMPs outside the inner mutex so lock hold time stays sub-millisecond.
+        // One thread per monitor: the user waits for this before the overlay shows.
+        let bmps: Vec<Vec<u8>> = std::thread::scope(|s| {
+            let jobs: Vec<_> = frames
+                .iter()
+                .map(|frame| s.spawn(|| encode_bmp(&frame.image)))
+                .collect();
+            jobs.into_iter()
+                .zip(&frames)
+                .map(|(job, frame)| job.join().unwrap_or_else(|_| encode_bmp(&frame.image)))
+                .collect()
+        });
         let prepared: Vec<(String, Vec<u8>, MonitorFrame)> = frames
             .into_iter()
-            .map(|frame| {
-                let key = monitor_key(&frame.monitor.id.0);
-                let bmp = encode_bmp(&frame.image);
-                (key, bmp, frame)
-            })
+            .zip(bmps)
+            .map(|(frame, bmp)| (monitor_key(&frame.monitor.id.0), bmp, frame))
             .collect();
 
         let settings = crate::settings_store::current(&app);
