@@ -20,6 +20,11 @@ strategies: Array<Strategy>,
  */
 drawerFirst?: StrategyKind | null, 
 /**
+ * Narrowest viewport (CSS px, scrollbar included) the results page fits
+ * without clipping. A narrower drawer zooms the page out to match.
+ */
+minLayoutWidth?: number | null, 
+/**
  * URL fragments that mean the engine blocked us (captcha, consent wall).
  */
 blockMarkers: Array<BlockMarker>, 

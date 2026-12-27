@@ -4,4 +4,4 @@ import type { BlockKind } from "./BlockKind";
 /**
  * State of one drawer tab.
  */
-export type TabStatus = { "state": "loading" } | { "state": "ready" } | { "state": "blocked", kind: BlockKind, } | { "state": "error", message: string, };
+export type TabStatus = { "state": "loading" } | { "state": "ready" } | { "state": "blocked", kind: BlockKind, } | { "state": "upload_failed", message: string, } | { "state": "error", message: string, };

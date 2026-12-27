@@ -49,7 +49,7 @@ pub(crate) fn run(app: &AppHandle, captured: &Captured, translate: bool) -> Resu
             result.languages,
             settings.copy_ocr_text,
             missing,
-            &captured.monitor,
+            captured,
         )
     }
 }

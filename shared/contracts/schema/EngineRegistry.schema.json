@@ -92,6 +92,15 @@
         "image": {
           "$ref": "#/$defs/ImagePolicy"
         },
+        "minLayoutWidth": {
+          "description": "Narrowest viewport (CSS px, scrollbar included) the results page fits\nwithout clipping. A narrower drawer zooms the page out to match.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
         "name": {
           "description": "Display name, shown as is in every locale.",
           "type": "string"

@@ -10,9 +10,15 @@
         "null"
       ]
     },
-    "hasLastCapture": {
-      "type": "boolean",
-      "default": false
+    "lastCaptureId": {
+      "description": "The only capture kept in memory for repeated actions. A tab may offer\nthem only while its own `captureId` equals this one.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "default": null,
+      "minimum": 0
     },
     "tabs": {
       "type": "array",
@@ -36,6 +42,16 @@
     "DrawerTab": {
       "type": "object",
       "properties": {
+        "captureId": {
+          "description": "Capture (overlay epoch) this tab was made from.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
         "content": {
           "$ref": "#/$defs/TabContent"
         },
@@ -174,6 +190,23 @@
           "required": [
             "state",
             "kind"
+          ]
+        },
+        {
+          "description": "The engine's page is open, but the image could not be put into it.\nThe page stays visible so the user can upload by hand.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "state": {
+              "type": "string",
+              "const": "upload_failed"
+            }
+          },
+          "required": [
+            "state",
+            "message"
           ]
         },
         {

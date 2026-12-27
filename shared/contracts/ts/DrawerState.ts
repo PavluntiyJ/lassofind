@@ -4,4 +4,9 @@ import type { DrawerTab } from "./DrawerTab";
 /**
  * Emitted to the drawer UI as `drawer:state` after every change.
  */
-export type DrawerState = { tabs: Array<DrawerTab>, active: string | null, hasLastCapture: boolean, };
+export type DrawerState = { tabs: Array<DrawerTab>, active: string | null, 
+/**
+ * The only capture kept in memory for repeated actions. A tab may offer
+ * them only while its own `captureId` equals this one.
+ */
+lastCaptureId: number | null, };

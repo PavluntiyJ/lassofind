@@ -232,7 +232,8 @@ pub fn render_handoff_page(payload: &HandoffPayload) -> String {
 /// Renders the JS call that invokes [`INJECT_SCRIPT`] with an [`InjectPayload`].
 pub fn render_inject_script(payload: &InjectPayload) -> String {
     let json = escape_json_for_script(payload);
-    format!("({INJECT_SCRIPT})({json})")
+    // An assignment, not `(script)(json)`: the file ends with `;`.
+    format!("(() => {{\nconst inject = {INJECT_SCRIPT}\n;return inject({json});\n}})()")
 }
 
 fn escape_json_for_script<T: Serialize>(value: &T) -> String {
@@ -344,5 +345,43 @@ mod tests {
         assert!(js.contains("window.__vsInject"));
         assert!(js.contains("\"engineId\":\"google_lens\""));
         assert!(!js.contains("</script><script>alert"));
+    }
+
+    /// Runs the rendered script in Node with a stubbed page on a foreign site:
+    /// it must parse, run and refuse. Node is a build requirement of the repo.
+    #[test]
+    fn rendered_inject_script_is_valid_javascript() {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+
+        let reg = EngineRegistry::bundled().unwrap();
+        let p = inject_payload(reg.get("tineye").unwrap(), &image(), &ctx()).unwrap();
+        let js = format!(
+            "globalThis.window = globalThis;\n\
+             globalThis.location = new URL('https://example.com/');\n\
+             const result = {};\n\
+             process.stdout.write(result.state);",
+            render_inject_script(&p)
+        );
+        let mut child = Command::new("node")
+            .arg("-")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("node is required to check the injected script");
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(js.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "error");
     }
 }

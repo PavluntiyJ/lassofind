@@ -76,6 +76,11 @@ pub enum TabStatus {
     Blocked {
         kind: BlockKind,
     },
+    /// The engine's page is open, but the image could not be put into it.
+    /// The page stays visible so the user can upload by hand.
+    UploadFailed {
+        message: String,
+    },
     Error {
         message: String,
     },
@@ -114,6 +119,10 @@ pub struct DrawerTab {
     pub status: TabStatus,
     #[serde(default)]
     pub url: Option<String>,
+    /// Capture (overlay epoch) this tab was made from.
+    #[serde(default)]
+    #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
+    pub capture_id: Option<u64>,
 }
 
 /// Emitted to the drawer UI as `drawer:state` after every change.
@@ -123,8 +132,11 @@ pub struct DrawerTab {
 pub struct DrawerState {
     pub tabs: Vec<DrawerTab>,
     pub active: Option<String>,
+    /// The only capture kept in memory for repeated actions. A tab may offer
+    /// them only while its own `captureId` equals this one.
     #[serde(default)]
-    pub has_last_capture: bool,
+    #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
+    pub last_capture_id: Option<u64>,
 }
 
 #[cfg(test)]
@@ -149,6 +161,6 @@ mod tests {
     #[test]
     fn drawer_state_defaults_backwards_compatible() {
         let s: DrawerState = serde_json::from_str(r#"{"tabs":[],"active":null}"#).unwrap();
-        assert!(!s.has_last_capture);
+        assert!(s.last_capture_id.is_none());
     }
 }

@@ -11,7 +11,13 @@ import type {
   Settings,
 } from "$contracts";
 
-export interface AppStatus {
+export interface AccentStatus {
+  accentHex: string | null;
+  accentLightHex: string | null;
+  supportsMica: boolean;
+}
+
+export interface AppStatus extends AccentStatus {
   version: string;
   platform: string;
   session: string;
@@ -20,13 +26,12 @@ export interface AppStatus {
   hotkeyError: string | null;
   ocrEngines: string[];
   ocrLanguages: LanguageTag[];
-  accentHex: string | null;
-  accentLightHex: string | null;
-  supportsMica: boolean;
 }
 
 export const api = {
   status: () => invoke<AppStatus>("app_status"),
+  /** Cheap: unlike `status`, does not probe OCR engines. */
+  accent: () => invoke<AccentStatus>("accent_status"),
   availableOcrLanguages: () => invoke<LanguageTag[]>("available_ocr_languages"),
   engines: () => invoke<EngineSpec[]>("list_engines"),
   settings: () => invoke<Settings>("get_settings"),
@@ -50,7 +55,8 @@ export const api = {
   drawerOpenExternal: (id: string) => invoke<void>("drawer_open_external", { id }),
   drawerHide: () => invoke<void>("drawer_hide"),
   drawerSetChromeHeight: (height: number) => invoke<void>("drawer_set_chrome_height", { height }),
-  drawerRunAction: (action: ActionKind) => invoke<void>("drawer_run_action", { action }),
+  drawerRunAction: (action: ActionKind, captureId: number) =>
+    invoke<void>("drawer_run_action", { action, captureId }),
   drawerOpenSettings: () => invoke<void>("drawer_open_settings"),
   drawerGetZoom: () => invoke<number>("drawer_get_zoom"),
   drawerSetZoom: (zoom: number) => invoke<number>("drawer_set_zoom", { zoom }),

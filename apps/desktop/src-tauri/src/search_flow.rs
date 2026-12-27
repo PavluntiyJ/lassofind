@@ -73,12 +73,17 @@ pub(crate) fn run_with_origin(
     };
 
     if target == Target::Drawer {
-        let _ = crate::drawer::begin_engine_loading(app, engine, &captured.monitor);
+        let _ = crate::drawer::begin_engine_loading(app, engine, captured);
     }
 
     let flow = app.state::<SearchFlowState>();
-    let step = plan::plan(engine, target, &encoded, &ctx, &flow.server, &flow.poster)
-        .map_err(|e| format!("Ошибка отправки в {}: {e}", engine.name))?;
+    let step =
+        plan::plan(engine, target, &encoded, &ctx, &flow.server, &flow.poster).map_err(|e| {
+            if target == Target::Drawer {
+                crate::drawer::fail_engine_loading(app, engine_id, captured.id);
+            }
+            format!("Ошибка отправки в {}: {e}", engine.name)
+        })?;
 
     match target {
         Target::Browser => match step {
@@ -91,6 +96,6 @@ pub(crate) fn run_with_origin(
                 engine.name
             )),
         },
-        Target::Drawer => crate::drawer::open_engine(app, engine, step, &captured.monitor),
+        Target::Drawer => crate::drawer::open_engine(app, engine, step, captured),
     }
 }

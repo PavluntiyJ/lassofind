@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { onMount } from "svelte";
 import type { ActionButton, ActionKind, OverlayArm, Settings } from "$contracts";
-import { type AppStatus, api } from "../lib/api";
+import { type AccentStatus, api } from "../lib/api";
 import { resolveKeyCode } from "../lib/hotkey";
 import { applyTheme } from "../lib/theme";
 import {
@@ -411,7 +411,7 @@ onMount(() => {
   applyTheme("dark");
   let disposed = false;
   let theme: Settings["theme"] = "dark";
-  let cachedStatus: AppStatus | null = null;
+  let cachedStatus: AccentStatus | null = null;
   const syncTheme = () =>
     applyTheme(theme, {
       accentHex: cachedStatus?.accentHex ?? null,
@@ -419,7 +419,7 @@ onMount(() => {
     });
   // The accent colour can change in Windows between captures.
   const refreshAccent = async () => {
-    const st = await api.status().catch(() => null);
+    const st = await api.accent().catch(() => null);
     if (disposed || !st) return;
     cachedStatus = st;
     syncTheme();
@@ -431,7 +431,7 @@ onMount(() => {
 
   void (async () => {
     try {
-      const [s, st] = await Promise.all([api.settings(), api.status().catch(() => null)]);
+      const [s, st] = await Promise.all([api.settings(), api.accent().catch(() => null)]);
       if (!disposed) {
         cachedStatus = st;
         theme = s.theme;

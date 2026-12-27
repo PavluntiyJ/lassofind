@@ -10,6 +10,7 @@ import type {
   WebviewProfile,
 } from "$contracts";
 import { type AppStatus, api } from "./lib/api";
+import { orderEngines } from "./lib/engines";
 import { formatHotkeyEvent, formatLiveModifiers, isEscapeKey } from "./lib/hotkey";
 import {
   analyzeOcrLanguages,
@@ -169,20 +170,7 @@ function persist(mutate: (next: Settings) => void) {
   );
 }
 
-const orderedEngines = $derived.by(() => {
-  if (!settings) return [];
-  const byId = new Map(engines.map((e) => [e.id, e]));
-  const out: EngineSpec[] = [];
-  for (const id of settings.engineOrder) {
-    const spec = byId.get(id);
-    if (spec) {
-      out.push(spec);
-      byId.delete(id);
-    }
-  }
-  for (const spec of byId.values()) out.push(spec);
-  return out;
-});
+const orderedEngines = $derived(settings ? orderEngines(engines, settings) : []);
 
 const enabledIndexById = $derived.by(() => {
   const map = new Map<string, number>();

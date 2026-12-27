@@ -157,6 +157,16 @@ impl FrameStore {
     }
 }
 
+/// What to do with a window that reported its frame as painted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ReadyOutcome {
+    /// Late reply of a cancelled or older capture: the window stays hidden.
+    Stale,
+    Show,
+    /// Show the window and focus the given label.
+    ShowAndFocus(String),
+}
+
 #[derive(Default)]
 struct OverlayInner {
     epoch: u64,
@@ -202,18 +212,20 @@ impl OverlayInner {
         (arm.epoch == self.epoch).then_some(arm)
     }
 
-    fn mark_ready(&mut self, epoch: u64, label: &str) -> Option<String> {
+    fn mark_ready(&mut self, epoch: u64, label: &str) -> ReadyOutcome {
         if !self.active || self.epoch != epoch {
-            return None;
+            return ReadyOutcome::Stale;
         }
         self.shown.insert(label.to_owned());
-        let focus = self.focus_label.as_deref()?;
+        let Some(focus) = self.focus_label.as_deref() else {
+            return ReadyOutcome::Show;
+        };
         if label == focus
             || (!self.armed_labels.is_empty() && self.shown.len() >= self.armed_labels.len())
         {
-            Some(focus.to_owned())
+            ReadyOutcome::ShowAndFocus(focus.to_owned())
         } else {
-            None
+            ReadyOutcome::Show
         }
     }
 
@@ -581,7 +593,6 @@ pub(crate) fn start_capture(app: &AppHandle) {
 
     let app = app.clone();
     std::thread::spawn(move || {
-        crate::drawer::clear_last_capture(&app);
         let cursor = app.cursor_position().ok().map(|p| PhysicalPoint {
             x: p.x.round() as i32,
             y: p.y.round() as i32,
@@ -599,14 +610,14 @@ pub(crate) fn start_capture(app: &AppHandle) {
                 if let Ok(mut inner) = state.inner.lock() {
                     inner.capturing = false;
                 }
-                crate::drawer::show_error(&app, "Не найден ни один монитор для захвата", None);
+                crate::drawer::show_error(&app, "Не найден ни один монитор для захвата");
                 return;
             }
             Err(e) => {
                 if let Ok(mut inner) = state.inner.lock() {
                     inner.capturing = false;
                 }
-                crate::drawer::show_error(&app, &format!("Не удалось захватить экран: {e}"), None);
+                crate::drawer::show_error(&app, &format!("Не удалось захватить экран: {e}"));
                 return;
             }
         };
@@ -659,7 +670,6 @@ pub(crate) fn start_capture(app: &AppHandle) {
                 crate::drawer::show_error(
                     &app,
                     "Не удалось подготовить окна выделения для мониторов",
-                    None,
                 );
                 return;
             }
@@ -735,16 +745,19 @@ pub(crate) fn overlay_ready(app: AppHandle, epoch: u64, label: String) {
     let Some(state) = app.try_state::<OverlayState>() else {
         return;
     };
-    let focus_target = {
+    let outcome = {
         let Ok(mut inner) = state.inner.lock() else {
             return;
         };
         inner.mark_ready(epoch, &label)
     };
+    if outcome == ReadyOutcome::Stale {
+        return;
+    }
     if let Some(window) = app.get_webview_window(&label) {
         let _ = window.show();
     }
-    if let Some(target_label) = focus_target
+    if let ReadyOutcome::ShowAndFocus(target_label) = outcome
         && let Some(target_win) = app.get_webview_window(&target_label)
     {
         let _ = target_win.set_focus();
@@ -818,10 +831,10 @@ pub(crate) fn overlay_submit(app: AppHandle, submit: OverlaySubmit) -> Result<()
     }
 
     let captured = crate::actions::Captured {
-        image: cropped,
+        id: submit.epoch,
+        image: Arc::new(cropped),
         monitor,
     };
-    crate::drawer::set_last_capture(&app, captured.clone());
     crate::actions::dispatch(&app, submit.action, captured);
     Ok(())
 }
@@ -1015,9 +1028,29 @@ mod tests {
             ..Default::default()
         };
         // Non-focused monitor becomes ready first: must NOT steal focus.
-        assert!(inner.mark_ready(1, &display1_label).is_none());
+        assert_eq!(inner.mark_ready(1, &display1_label), ReadyOutcome::Show);
         // Target monitor becomes ready: focuses it.
-        assert_eq!(inner.mark_ready(1, &display2_label), Some(display2_label));
+        assert_eq!(
+            inner.mark_ready(1, &display2_label),
+            ReadyOutcome::ShowAndFocus(display2_label)
+        );
+    }
+
+    #[test]
+    fn late_ready_of_a_cancelled_capture_is_ignored() {
+        let mut inner = OverlayInner {
+            epoch: 1,
+            active: true,
+            ..Default::default()
+        };
+        assert!(inner.cancel_if_active(1).is_some());
+        assert_eq!(inner.mark_ready(1, "a"), ReadyOutcome::Stale);
+
+        inner.epoch = 2;
+        inner.active = true;
+        assert_eq!(inner.mark_ready(1, "a"), ReadyOutcome::Stale);
+        assert!(inner.shown.is_empty());
+        assert_eq!(inner.mark_ready(2, "a"), ReadyOutcome::Show);
     }
 
     #[test]

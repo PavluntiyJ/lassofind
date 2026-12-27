@@ -61,6 +61,26 @@ struct AppStatus {
     supports_mica: bool,
 }
 
+/// The part of [`AppStatus`] that styles a window. Separate because the full
+/// status probes OCR engines, which may start external processes.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccentStatus {
+    accent_hex: Option<String>,
+    accent_light_hex: Option<String>,
+    supports_mica: bool,
+}
+
+#[tauri::command]
+async fn accent_status() -> AccentStatus {
+    let accent = vs_platform::theme::system_accent();
+    AccentStatus {
+        accent_hex: accent.map(|a| a.accent_hex()),
+        accent_light_hex: accent.map(|a| a.accent_light_hex()),
+        supports_mica: appearance::supports_mica(),
+    }
+}
+
 #[tauri::command]
 async fn app_status(
     app: AppHandle,
@@ -219,6 +239,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_status,
+            accent_status,
             available_ocr_languages,
             list_engines,
             trigger_capture,

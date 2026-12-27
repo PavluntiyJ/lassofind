@@ -86,8 +86,9 @@
           "inputSelector": "#sb_fileinput"
         }
       ],
+      "minLayoutWidth": 1100,
       "blockMarkers": [],
-      "notes": "Bing Search APIs were retired on 2025-08-11; web UI only."
+      "notes": "Bing Search APIs were retired on 2025-08-11; web UI only. Desktop results page has body min-width 1084px (measured 2026-12-26)."
     },
     {
       "id": "saucenao",

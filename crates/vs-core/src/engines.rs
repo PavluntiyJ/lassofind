@@ -61,6 +61,10 @@ pub struct EngineSpec {
     /// (spike S3: Lens `form_post` hit captchas in a fresh profile).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawer_first: Option<StrategyKind>,
+    /// Narrowest viewport (CSS px, scrollbar included) the results page fits
+    /// without clipping. A narrower drawer zooms the page out to match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_layout_width: Option<u32>,
     /// URL fragments that mean the engine blocked us (captcha, consent wall).
     #[serde(default)]
     pub block_markers: Vec<BlockMarker>,

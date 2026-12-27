@@ -2,14 +2,15 @@
 import { listen } from "@tauri-apps/api/event";
 import { onMount } from "svelte";
 import type { ActionKind, DrawerState, DrawerTab, EngineSpec, Settings } from "$contracts";
-import { type AppStatus, api } from "../lib/api";
+import { type AccentStatus, api } from "../lib/api";
+import { enabledEngines, repeatableCapture } from "../lib/engines";
 import { resolveKeyCode } from "../lib/hotkey";
 import { cloneSettings } from "../lib/settings-queue";
 import { applyTheme } from "../lib/theme";
 
-let drawer = $state<DrawerState>({ tabs: [], active: null, hasLastCapture: false });
+let drawer = $state<DrawerState>({ tabs: [], active: null, lastCaptureId: null });
 let settings = $state<Settings | null>(null);
-let status = $state<AppStatus | null>(null);
+let status = $state<AccentStatus | null>(null);
 let engines = $state<EngineSpec[]>([]);
 let pickerOpen = $state(false);
 let chromeH = $state(78);
@@ -24,6 +25,15 @@ let tabsEl = $state<HTMLDivElement | null>(null);
 let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
 const activeTab = $derived<DrawerTab | undefined>(drawer.tabs.find((t) => t.id === drawer.active));
+
+/** Text tab with a result; the error tab has the same content type. */
+const ocrTab = $derived(
+  drawer.tabs.find((t) => t.content.type === "text" && t.status.state !== "error"),
+);
+
+/** The capture behind the active tab, or null when it is no longer kept. */
+const repeatId = $derived(repeatableCapture(drawer));
+const pickerEngines = $derived(settings ? enabledEngines(engines, settings) : []);
 
 const activeIsEngineView = $derived(
   activeTab?.content.type === "engine" && activeTab.status.state !== "error",
@@ -47,19 +57,21 @@ const textStats = $derived.by(() => {
 });
 
 $effect(() => {
-  if (activeTab?.content.type === "text" && activeTab.status.state !== "error") {
-    const sig = `${activeTab.id}:${activeTab.content.engine}:${activeTab.content.text}`;
+  // Edits survive switching tabs, but not closing the result or a new capture.
+  if (ocrTab?.content.type === "text") {
+    const sig = `${ocrTab.captureId}:${ocrTab.content.engine}:${ocrTab.content.text}`;
     if (sig !== lastSyncedOcrKey) {
       lastSyncedOcrKey = sig;
-      editableText = activeTab.content.text;
+      editableText = ocrTab.content.text;
     }
-  } else if (!activeTab) {
+  } else {
     lastSyncedOcrKey = "";
+    editableText = "";
   }
 });
 
 $effect(() => {
-  if (!drawer.hasLastCapture) {
+  if (repeatId === null) {
     pickerOpen = false;
   }
 });
@@ -125,8 +137,9 @@ async function hideDrawer() {
 async function runOnLastCapture(action: ActionKind) {
   actionError = null;
   pickerOpen = false;
+  if (repeatId === null) return;
   try {
-    await api.drawerRunAction(action);
+    await api.drawerRunAction(action, repeatId);
   } catch (e) {
     actionError = String(e);
   }
@@ -185,7 +198,7 @@ function onTabsWheel(e: WheelEvent) {
   tabsEl.scrollLeft += e.deltaY;
 }
 
-function syncTheme(s: Settings | null, st: AppStatus | null) {
+function syncTheme(s: Settings | null, st: AccentStatus | null) {
   applyTheme(s?.theme ?? "dark", {
     accentHex: st?.accentHex ?? null,
     accentLightHex: st?.accentLightHex ?? null,
@@ -256,7 +269,7 @@ onMount(() => {
   // The accent colour can change in Windows while the drawer is open.
   const onFocus = () => {
     void api
-      .status()
+      .accent()
       .then((st) => {
         if (disposed) return;
         status = st;
@@ -288,7 +301,7 @@ onMount(() => {
       const [initialState, s, st, eng, initialZoom] = await Promise.all([
         api.drawerGetState(),
         api.settings(),
-        api.status().catch(() => null),
+        api.accent().catch(() => null),
         api.engines(),
         api.drawerGetZoom().catch(() => 1),
       ]);
@@ -343,6 +356,8 @@ onMount(() => {
               <span class="dot loading" title="Загрузка"></span>
             {:else if tab.status.state === "blocked"}
               <span class="dot warn" title="Проверка"></span>
+            {:else if tab.status.state === "upload_failed"}
+              <span class="dot warn" title="Картинка не загружена"></span>
             {:else if tab.status.state === "error"}
               <span class="dot err" title="Ошибка"></span>
             {/if}
@@ -362,12 +377,15 @@ onMount(() => {
       </div>
 
       <div class="strip-actions">
-        {#if drawer.hasLastCapture}
+        {#if activeTab || repeatId !== null}
           <button
             type="button"
             class="fluent-icon-btn"
+            disabled={repeatId === null}
             class:active-toggle={pickerOpen}
-            title="Отправить этот же скриншот в другой поисковик"
+            title={repeatId === null
+              ? "Фрагмент этой вкладки больше не хранится, нужен новый захват"
+              : "Отправить этот же скриншот в другой поисковик"}
             aria-label="Добавить поиск по текущему фрагменту"
             onclick={() => (pickerOpen = !pickerOpen)}
           >
@@ -447,7 +465,7 @@ onMount(() => {
           <button
             type="button"
             class="fluent-btn-subtle zoom-reset"
-            title="Сбросить масштаб до 100% (Ctrl+0)"
+            title="Сбросить масштаб: 100% — страница по ширине панели (Ctrl+0)"
             onclick={() => void applyZoom(1)}
           >
             {Math.round(zoom * 100)}%
@@ -479,11 +497,11 @@ onMount(() => {
     {/if}
 
     <!-- Inline "+ Another Engine" Picker for the Same RAM Screenshot -->
-    {#if pickerOpen && drawer.hasLastCapture}
+    {#if pickerOpen && repeatId !== null}
       <div class="engine-picker">
         <span class="type-caption picker-label">Тот же фрагмент →</span>
         <div class="picker-chips">
-          {#each engines as spec (spec.id)}
+          {#each pickerEngines as spec (spec.id)}
             {@const opensExternal =
               settings?.browserOnlyEngines.includes(spec.id) &&
               !spec.strategies.every((s) => s.type === "inject_file_input")}
@@ -550,6 +568,49 @@ onMount(() => {
                 onclick={() => void alwaysOpenEngineInBrowser(engId, activeTab.id)}
               >
                 Всегда в браузере
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="fluent-icon-btn"
+              aria-label="Скрыть уведомление"
+              onclick={() => void api.drawerDismissBlock(activeTab.id)}
+            >
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" stroke-linecap="round" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    {/if}
+
+    <!-- The engine's page did not take the image -->
+    {#if activeTab?.status.state === "upload_failed"}
+      <div class="chrome-banner">
+        <div class="fluent-infobar" data-severity="warning" role="status">
+          <div class="banner-text">
+            <strong>{activeTab.status.message}</strong>
+            {#if repeatId !== null}
+              Скопируйте фрагмент и вставьте его на странице или повторите попытку.
+            {:else}
+              Выполните новый захват.
+            {/if}
+          </div>
+          <div class="banner-actions">
+            {#if repeatId !== null && activeTab.content.type === "engine"}
+              {@const engId = activeTab.content.engineId}
+              <button
+                type="button"
+                class="fluent-btn-accent"
+                onclick={() => void runOnLastCapture({ kind: "copy_image" })}
+              >
+                Копировать фрагмент
+              </button>
+              <button
+                type="button"
+                class="fluent-btn"
+                onclick={() => void runOnLastCapture({ kind: "search", engineId: engId })}
+              >
+                Повторить
               </button>
             {/if}
             <button
@@ -692,7 +753,7 @@ onMount(() => {
         >
           Перевести
         </button>
-        {#if drawer.hasLastCapture}
+        {#if repeatId !== null}
           <button
             type="button"
             class="fluent-btn-subtle"

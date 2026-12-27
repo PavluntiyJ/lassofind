@@ -3,9 +3,11 @@
  *
  * Shared inject script (shared/handoff/inject.js). The host evaluates it as an
  * expression that yields a function and calls it with an InjectPayload
- * (crates/vs-core/src/handoff.rs, camelCase):
+ * (crates/vs-core/src/handoff.rs, camelCase). The file ends with `;`, so it is
+ * assigned first; `(<contents>)(<payload>)` would be a syntax error:
  *
- *     (<contents of this file>)(<InjectPayload JSON>)
+ *     const inject = <contents of this file>
+ *     inject(<InjectPayload JSON>)
  *
  * It may be evaluated at "document created" (initialization script) or after
  * page load; both work, because it waits for the DOM itself. It returns

@@ -4,9 +4,11 @@
 //! stdout, so nothing touches the disk.
 
 use std::collections::BTreeMap;
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use image::{ImageEncoder, RgbaImage};
 use vs_core::geometry::PhysicalRect;
@@ -16,6 +18,10 @@ use vs_core::platform::{
 
 /// Environment variable that overrides the binary location.
 pub const BINARY_ENV: &str = "VS_TESSERACT";
+
+/// `--version` and `--list-langs` answer at once on a healthy install.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const RECOGNIZE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone)]
 pub struct TesseractCli {
@@ -76,17 +82,73 @@ fn command(binary: &PathBuf) -> Command {
     cmd
 }
 
+/// Runs `cmd` with `input` on stdin; kills it when `timeout` expires.
+fn run(cmd: &mut Command, input: Vec<u8>, timeout: Duration) -> PlatformResult<Output> {
+    let fail = |e: std::io::Error| PlatformError::Backend(format!("tesseract: {e}"));
+    let deadline = Instant::now() + timeout;
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(fail)?;
+
+    // Every pipe has its own thread, so a full one cannot block the others.
+    // Killing the child closes the pipes, which ends the threads.
+    if let Some(mut stdin) = child.stdin.take() {
+        std::thread::spawn(move || {
+            // An early exit of the child is reported by its status.
+            let _ = stdin.write_all(&input);
+        });
+    }
+    let stdout = read_in_background(child.stdout.take());
+    let stderr = read_in_background(child.stderr.take());
+
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(fail)? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(PlatformError::Backend(format!(
+                "tesseract did not finish in {} s",
+                timeout.as_secs()
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let collect = |rx: mpsc::Receiver<std::io::Result<Vec<u8>>>| {
+        rx.recv_timeout(PROBE_TIMEOUT)
+            .map_err(|_| PlatformError::Backend("tesseract output unavailable".into()))?
+            .map_err(fail)
+    };
+    Ok(Output {
+        status,
+        stdout: collect(stdout)?,
+        stderr: collect(stderr)?,
+    })
+}
+
+fn read_in_background(
+    pipe: Option<impl Read + Send + 'static>,
+) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let result = pipe.map_or(Ok(0), |mut p| p.read_to_end(&mut out));
+        let _ = tx.send(result.map(|_| out));
+    });
+    rx
+}
+
 impl TesseractCli {
     /// Finds a working `tesseract` binary (`$VS_TESSERACT`, then `PATH`).
     pub fn locate() -> Option<Self> {
         let binary =
             std::env::var_os(BINARY_ENV).map_or_else(|| PathBuf::from("tesseract"), PathBuf::from);
-        let ok = command(&binary)
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
+        let ok = run(command(&binary).arg("--version"), Vec::new(), PROBE_TIMEOUT)
+            .is_ok_and(|out| out.status.success());
         ok.then_some(Self { binary })
     }
 }
@@ -97,10 +159,11 @@ impl OcrEngine for TesseractCli {
     }
 
     fn available_languages(&self) -> PlatformResult<Vec<LanguageTag>> {
-        let out = command(&self.binary)
-            .arg("--list-langs")
-            .output()
-            .map_err(|e| PlatformError::Backend(format!("tesseract: {e}")))?;
+        let out = run(
+            command(&self.binary).arg("--list-langs"),
+            Vec::new(),
+            PROBE_TIMEOUT,
+        )?;
         let text = String::from_utf8_lossy(&out.stdout);
         Ok(text
             .lines()
@@ -137,26 +200,11 @@ impl OcrEngine for TesseractCli {
             )
             .map_err(|e| PlatformError::Backend(format!("png encode: {e}")))?;
 
-        let mut child = command(&self.binary)
-            .args(["stdin", "stdout", "-l", &lang_arg, "--psm", "3", "tsv"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| PlatformError::Backend(format!("tesseract: {e}")))?;
-        // Write on a separate thread so a full stdout pipe cannot deadlock us.
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| PlatformError::Backend("tesseract stdin unavailable".into()))?;
-        let writer = std::thread::spawn(move || stdin.write_all(&png));
-        let output = child
-            .wait_with_output()
-            .map_err(|e| PlatformError::Backend(format!("tesseract: {e}")))?;
-        writer
-            .join()
-            .map_err(|_| PlatformError::Backend("tesseract writer panicked".into()))?
-            .map_err(|e| PlatformError::Backend(format!("tesseract stdin: {e}")))?;
+        let output = run(
+            command(&self.binary).args(["stdin", "stdout", "-l", &lang_arg, "--psm", "3", "tsv"]),
+            png,
+            RECOGNIZE_TIMEOUT,
+        )?;
         if !output.status.success() {
             return Err(PlatformError::Backend(format!(
                 "tesseract failed: {}",
@@ -229,6 +277,39 @@ pub(crate) fn parse_tsv(tsv: &str) -> OcrResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Node stands in for the binary; the repo already requires it.
+    fn node(script: &str) -> Command {
+        let mut cmd = command(&PathBuf::from("node"));
+        cmd.args(["-e", script]);
+        cmd
+    }
+
+    #[test]
+    fn run_pipes_large_input_and_output() {
+        let input = vec![b'x'; 1 << 20];
+        let out = run(
+            &mut node("process.stdin.pipe(process.stdout)"),
+            input.clone(),
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        assert!(out.status.success());
+        assert!(out.stdout == input);
+    }
+
+    #[test]
+    fn run_kills_a_hung_process() {
+        let started = Instant::now();
+        let err = run(
+            &mut node("setInterval(() => {}, 1000)"),
+            vec![0; 1 << 20],
+            Duration::from_millis(500),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("did not finish"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(20));
+    }
 
     #[test]
     fn maps_languages() {

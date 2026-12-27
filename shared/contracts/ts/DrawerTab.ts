@@ -2,4 +2,8 @@
 import type { TabContent } from "./TabContent";
 import type { TabStatus } from "./TabStatus";
 
-export type DrawerTab = { id: string, title: string, content: TabContent, status: TabStatus, url: string | null, };
+export type DrawerTab = { id: string, title: string, content: TabContent, status: TabStatus, url: string | null, 
+/**
+ * Capture (overlay epoch) this tab was made from.
+ */
+captureId: number | null, };
