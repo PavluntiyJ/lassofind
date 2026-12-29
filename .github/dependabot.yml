@@ -20,6 +20,8 @@ updates:
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
       - dependency-name: libloading
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: zbus
+        update-types: ["version-update:semver-major"]
       - dependency-name: webkit2gtk
         update-types: ["version-update:semver-major"]
       - dependency-name: windows
@@ -35,6 +37,10 @@ updates:
       npm:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      # svelte-check supports TypeScript 7 only as an experiment.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /

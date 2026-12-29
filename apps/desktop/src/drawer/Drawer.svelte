@@ -342,8 +342,7 @@ onMount(() => {
       >
         {#each drawer.tabs as tab (tab.id)}
           <div
-            class="tab"
-            class:active={tab.id === drawer.active}
+            class={["tab", { active: tab.id === drawer.active }]}
             role="tab"
             tabindex={tab.id === drawer.active ? 0 : -1}
             aria-selected={tab.id === drawer.active}
@@ -381,9 +380,8 @@ onMount(() => {
         {#if activeTab || repeatId !== null}
           <button
             type="button"
-            class="fluent-icon-btn"
+            class={["fluent-icon-btn", { "active-toggle": pickerOpen }]}
             disabled={repeatId === null}
-            class:active-toggle={pickerOpen}
             title={repeatId === null
               ? tr("This tab’s image is no longer kept, make a new capture", "Фрагмент этой вкладки больше не хранится, нужен новый захват")
               : tr("Send the same image to another engine", "Отправить этот же скриншот в другой поисковик")}
@@ -503,9 +501,8 @@ onMount(() => {
         <span class="type-caption picker-label">{tr("Same image →", "Тот же фрагмент →")}</span>
         <div class="picker-chips">
           {#each pickerEngines as spec (spec.id)}
-            {@const opensExternal =
-              settings?.browserOnlyEngines.includes(spec.id) &&
-              !spec.strategies.every((s) => s.type === "inject_file_input")}
+            {const opensExternal = $derived(settings?.browserOnlyEngines.includes(spec.id) &&
+              !spec.strategies.every((s) => s.type === "inject_file_input"))}
             <button
               type="button"
               class="fluent-btn chip-btn"
@@ -562,7 +559,7 @@ onMount(() => {
               {tr("Open in browser", "Открыть в браузере")}
             </button>
             {#if activeTab.content.type === "engine"}
-              {@const engId = activeTab.content.engineId}
+              {const engId = $derived(activeTab.content.engineId)}
               <button
                 type="button"
                 class="fluent-btn"
@@ -598,7 +595,7 @@ onMount(() => {
           </div>
           <div class="banner-actions">
             {#if repeatId !== null && activeTab.content.type === "engine"}
-              {@const engId = activeTab.content.engineId}
+              {const engId = $derived(activeTab.content.engineId)}
               <button
                 type="button"
                 class="fluent-btn-accent"
