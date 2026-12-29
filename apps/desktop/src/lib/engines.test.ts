@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DrawerState, EngineSpec } from "$contracts";
-import { enabledEngines, orderEngines, repeatableCapture } from "./engines";
+import { enabledEngines, moveEngineTo, orderEngines, repeatableCapture } from "./engines";
 
 const engines = ["yandex", "bing", "tineye"].map((id) => ({ id }) as EngineSpec);
 const ids = (list: EngineSpec[]) => list.map((e) => e.id);
@@ -55,5 +55,22 @@ describe("repeatableCapture", () => {
 
   it("uses the kept capture when no tab is open", () => {
     expect(repeatableCapture({ tabs: [], active: null, lastCaptureId: 3 })).toBe(3);
+  });
+});
+
+describe("moveEngineTo", () => {
+  const order = ["google_lens", "yandex", "bing", "saucenao", "tineye"];
+  it("uses the final index in both directions without mutating the source", () => {
+    const next = moveEngineTo(order, "tineye", 0);
+    expect(next).toEqual(["tineye", "google_lens", "yandex", "bing", "saucenao"]);
+    expect(moveEngineTo(next, "tineye", 4)).toEqual(order);
+    expect(order[0]).toBe("google_lens");
+  });
+
+  it("ignores stale or out-of-range moves", () => {
+    expect(moveEngineTo(order, "missing", 2)).toBe(order);
+    expect(moveEngineTo(order, "bing", -1)).toBe(order);
+    expect(moveEngineTo(order, "bing", order.length)).toBe(order);
+    expect(moveEngineTo(order, "bing", 2)).toBe(order);
   });
 });

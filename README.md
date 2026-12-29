@@ -1,114 +1,137 @@
-# Lassofind
+<p align="center">
+  <img src="apps/desktop/src-tauri/icons/128x128.png" width="72" alt="">
+</p>
+<h1 align="center">Lassofind</h1>
+<p align="center">
+  Search by image, copy text or translate it straight from your screen on Windows and Linux.
+</p>
+<p align="center">
+  <a href="https://github.com/PavluntiyJ/lassofind/releases"><img src="docs/images/download.svg" alt="Download Lassofind" width="268"></a>
+</p>
+<p align="center">
+  <a href="#download">Which file do I need?</a> ·
+  <a href="CHANGELOG.md">Version 0.2.0</a> ·
+  <a href="#shortcuts">Shortcuts</a> ·
+  <a href="#privacy">Privacy</a> ·
+  <a href="README.ru.md">Русский</a>
+</p>
 
-**English** · [Русский](README.ru.md)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/overlay.png">
+  <img src="docs/images/selection.gif" width="940" alt="Selecting a lighthouse and choosing Google Lens on the toolbar">
+</picture>
 
-Circle to Search for your desktop. Press a hotkey, the screen freezes, select
-anything on it, and look it up in the engine you choose. You can also copy the
-text from the selection or translate it.
+## Download
 
-![A selected area with the action bar: Google Lens, Yandex, Bing, copy, OCR and translate](docs/images/overlay.png)
+On the [releases page](https://github.com/PavluntiyJ/lassofind/releases), look for
+**Latest**. Under **Assets**, click the file for your system.
 
-- **Five engines:** Google Lens, Yandex Images, Bing, SauceNAO and TinEye.
-- **Rectangle or lasso** on any monitor. Move and resize the selection before
-  you act on it.
-- **Text:** offline recognition with Windows OCR or Tesseract, and translation
-  with Google, Yandex or DeepL.
-- **Results** open in a side panel, where one click repeats the search in
-  another engine, or in your browser.
-- **Fast on Wayland.** On KDE Plasma and other compositors with layer-shell the
-  overlay is a native surface, not a web page.
+If you see only a tag without installers, the release is still pending.
+The **Source code** archives are for developers.
 
-The interface is in English; Russian can be chosen in the settings.
+| Your system (64-bit) | File to choose | How to start |
+| --- | --- | --- |
+| **Windows 10 or 11** | **`…x64-setup.exe`** | Run the installer and follow the prompts |
+| Windows without installation | `…x64-portable.exe` | Double-click the file |
+| Ubuntu 24.04+ or Debian 13+ | `.deb` | Open with your software installer |
+| Fedora | `.rpm` | Open with your software installer |
+| Other Linux distributions | `lassofind_…AppImage` | Allow execution in file properties, then double-click |
+
+Packages are unsigned, so Windows SmartScreen may show a warning.
+Use the release’s `SHA256SUMS` file to verify your download.
+
+**AppImage.** Install Tesseract separately for OCR. On Wayland, assign a system
+shortcut to `/path/to/Lassofind.AppImage capture` using the full path to the file.
+
+## First launch
+
+Click **Select an area** or press <kbd>Alt</kbd>+<kbd>S</kbd>. Drag around an object
+or hold <kbd>Shift</kbd> to trace its outline. Press <kbd>Enter</kbd> to search
+or <kbd>T</kbd> to recognise text.
+
+The interface starts in English. To switch to Russian, choose **Русский** under
+**Interface → Language · Язык**. For additional recognition languages on Linux, install the
+corresponding Tesseract package and add the language in settings. For example,
+German uses `tesseract-ocr-deu` on Debian or Ubuntu and `tesseract-langpack-deu` on Fedora.
+
+## Features
+
+- **Image search.** The toolbar includes Google Lens, Yandex and Bing.
+  Enable SauceNAO and TinEye in settings.
+- **Text recognition.** Windows OCR or Tesseract reads text offline.
+  Lassofind copies it to the clipboard by default.
+- **Translation.** Choose Google Translate, Yandex Translate or DeepL.
+
+Searches normally open in your browser. To compare results, enable the side
+panel under **Search**. Click **+** to try another engine with the same image.
+TinEye only works in the panel. Google Lens defaults to the browser even in panel mode.
+
+## Shortcuts
+
+You can also start a selection from the tray menu with **Search the screen**
+or run `lassofind capture` from a script.
+
+| Key | Action |
+| --- | --- |
+| <kbd>1</kbd>–<kbd>9</kbd> | Choose a search engine by its number on the toolbar |
+| <kbd>Enter</kbd> | Run the primary action (Google Lens by default) |
+| <kbd>C</kbd> or <kbd>Ctrl</kbd>+<kbd>C</kbd> | Copy the image |
+| <kbd>T</kbd> | Recognise text |
+| <kbd>R</kbd> | Translate text |
+| <kbd>L</kbd> | Switch between rectangle and lasso |
+| <kbd>Ctrl</kbd>+<kbd>A</kbd> | Select the entire monitor |
+| Arrow keys | Move the selection by 1 pixel, or 10 with <kbd>Shift</kbd> |
+| <kbd>Esc</kbd> | Cancel |
 
 ## Privacy
 
-There is no telemetry, no account and no server of ours. Many similar tools
-upload your screenshot to a public image host first; this one does not. The
-selected area goes straight to the engine you pick, and to nobody else. The
-screen is captured only when you ask, and frames stay in memory. The exceptions
-are listed in [SECURITY.md](SECURITY.md).
+Lassofind requires no account and collects no telemetry. It captures the screen
+only when you ask. On Wayland, the desktop portal may create a temporary screenshot
+file. Lassofind removes it after reading it.
 
-The engines are third-party sites with their own privacy policies.
-
-## Install
-
-Packages are on the [releases page](../../releases).
-
-| System | Package |
-|---|---|
-| Windows 10 and 11 | Installer or portable `.exe` |
-| Debian 13, Ubuntu 24.04 and newer | `.deb` |
-| Fedora | `.rpm` |
-| Other distributions | AppImage; install Tesseract separately for text recognition. On Wayland, bind a system shortcut to `<AppImage path> capture`, because the built-in hotkey needs an installed package |
-
-The packages are not signed, so Windows SmartScreen may warn about them. Each
-release has a `SHA256SUMS` file to check the download against.
-
-Text recognition starts with English. For another language on Linux, install its
-Tesseract package, such as `tesseract-ocr-deu` (Debian, Ubuntu) or
-`tesseract-langpack-deu` (Fedora), and add the language in the settings.
-
-## Use
-
-Press <kbd>Alt</kbd>+<kbd>S</kbd>, or choose **Search the screen** in the tray menu, and drag over what you want to find.
-
-| Key | Action |
-|---|---|
-| <kbd>1</kbd>–<kbd>9</kbd> | Search with that engine |
-| <kbd>Enter</kbd> | Search with the first engine |
-| <kbd>C</kbd> or <kbd>Ctrl</kbd>+<kbd>C</kbd> | Copy the image |
-| <kbd>T</kbd> | Recognise text |
-| <kbd>R</kbd> | Translate |
-| <kbd>L</kbd> | Switch between rectangle and lasso |
-| <kbd>Ctrl</kbd>+<kbd>A</kbd> | Select the whole monitor |
-| Arrow keys, with <kbd>Shift</kbd> for 10 px | Move the selection |
-| <kbd>Esc</kbd> | Cancel |
-
-`lassofind capture` starts a selection from a script or a system shortcut.
+Search engines receive only the selected area. Translators receive the recognised text. Each service has its own privacy policy.
+See [how Lassofind handles data](SECURITY.md#what-the-app-touches).
 
 ## Linux support
 
-| Session | Overlay | Hotkey | Status |
-|---|---|---|---|
-| KDE Plasma 6, Wayland | Native | Set in KDE's shortcut settings | Main Linux target, tested on Plasma 6.8 |
-| Sway, Hyprland and other wlroots-like | Native | Bind `lassofind capture` in the config | Not tested yet |
-| GNOME, Wayland | Web view | Portal on GNOME 48+, otherwise a custom shortcut | Not tested yet |
-| X11 | Web view | Built in | Not tested yet |
+| Session | Selection overlay | Shortcut | Test status |
+| --- | --- | --- | --- |
+| KDE Plasma 6 on Wayland | Native | Configure in KDE settings | Tested on Plasma 6.8 |
+| Sway and Hyprland | Native | Bind `lassofind capture` in your config | Untested |
+| GNOME on Wayland | Web view | System portal on GNOME 48+, custom shortcut on older versions | Untested |
+| X11 | Web view | Built in | Untested |
 
-Reports about untested sessions are very welcome. Details are in
-[docs/linux-support.md](docs/linux-support.md) (in Russian).
+See [Linux support notes](docs/linux-support.md) (in Russian) for setup details
+and measurements on KDE Plasma.
 
-## Known limits
+## Troubleshooting
 
-- Engines sometimes show a captcha or a consent page. The app shows you that
-  page and does not try to get around it. Google Lens opens in the browser by
-  default for this reason.
-- Engines change their upload forms without notice. If one stops working,
-  please [open an issue](../../issues/new/choose); it is usually a small fix in
-  [`engines.json`](shared/engines/engines.json).
+- If a site asks for verification or consent, follow the instructions on the page
+  or open it in your browser.
+- If an image upload fails, [report the problem](https://github.com/PavluntiyJ/lassofind/issues/new?template=engine_broken.yml).
+  Include the engine name and whether you used the browser or the results panel.
 
 ## Build from source
 
-You need Rust (stable), Node.js 22 or newer and PowerShell 7, on Linux too.
+Install stable Rust, Node.js 22 or later and PowerShell 7 on Windows or Linux.
 
 ```sh
-pwsh scripts/bootstrap.ps1     # npm packages, git hooks; prints the Linux packages to install
-npm run dev                    # run with hot reload
-pwsh scripts/ci.ps1 -Package   # run every check and put packages in dist/
+pwsh scripts/bootstrap.ps1     # Install npm dependencies and Git hooks, list Linux prerequisites
+npm run dev                    # Run with hot reload
+pwsh scripts/ci.ps1 -Package   # Run checks and write packages to dist/
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the code layout and the rules.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the project layout and development workflow.
 
 ## Alternatives
 
-[OpenCircle](https://github.com/AmerAlreyahi/OpenCircle) has a magnifier and
+[OpenCircle](https://github.com/AmerAlreyahi/OpenCircle) offers a magnifier and
 scrolling capture. [NormCap](https://github.com/dynobo/normcap) focuses on text
-recognition and also runs on macOS. On Windows,
-[Text Grab](https://github.com/TheJoeFin/Text-Grab) and
-[PowerToys](https://github.com/microsoft/PowerToys) Text Extractor cover text
-only.
+recognition and also runs on macOS. On Windows, try
+[Text Grab](https://github.com/TheJoeFin/Text-Grab) or the
+[PowerToys](https://github.com/microsoft/PowerToys) Text Extractor for OCR.
 
 ## License
 
-[Apache-2.0](LICENSE). This project is not affiliated with Google, Yandex,
-Microsoft, SauceNAO or TinEye.
+[Apache-2.0](LICENSE). Lassofind is independent of Google, Yandex, Microsoft,
+SauceNAO and TinEye.

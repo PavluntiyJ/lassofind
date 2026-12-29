@@ -4,6 +4,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { onMount } from "svelte";
 import type { ActionButton, ActionKind, OverlayArm, Settings } from "$contracts";
 import { type AccentStatus, api } from "../lib/api";
+import EngineIcon from "../lib/EngineIcon.svelte";
 import { resolveKeyCode } from "../lib/hotkey";
 import { tr } from "../lib/i18n.svelte";
 import { applyTheme } from "../lib/theme";
@@ -622,8 +623,8 @@ onMount(() => {
       <button
         type="button"
         class="capsule-btn subtle"
-        title={tr("Close the overlay (Esc)", "Закрыть оверлей (Esc)")}
-        aria-label={tr("Close the overlay", "Закрыть оверлей")}
+        title={tr("Cancel selection (Esc)", "Отменить выделение (Esc)")}
+        aria-label={tr("Cancel selection", "Отменить выделение")}
         onclick={() => void cancel()}
       >
         <kbd class="kbd-badge">Esc</kbd>
@@ -672,7 +673,7 @@ onMount(() => {
             type="button"
             class={["bar-btn", { primary: isPrimaryButton(btn) }]}
             disabled={submitting}
-            title={isPrimaryButton(btn) ? tr("Default action (Enter)", "Выполнить по умолчанию (Enter)") : btn.label}
+            title={isPrimaryButton(btn) ? tr("Default action (Enter)", "Основное действие (Enter)") : btn.label}
             onclick={() => void submit(btn.action)}
           >
             {#if btn.action.kind === "copy_image"}
@@ -689,11 +690,8 @@ onMount(() => {
                 <path d="M2.5 4.5h6M5.5 3v1.5M4 4.5c.4 2.2 1.8 3.8 3.8 4.6M7 4.5c-.4 1.8-1.5 3.4-3.2 4.4" stroke-linecap="round" />
                 <path d="m9.2 13 2.1-5 2.1 5M9.8 11.4h3" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
-            {:else}
-              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                <circle cx="7" cy="7" r="4" />
-                <path d="m10.2 10.2 2.8 2.8" stroke-linecap="round" />
-              </svg>
+            {:else if btn.action.kind === "search"}
+              <EngineIcon id={btn.action.engineId} />
             {/if}
             <span>{btn.label}</span>
             {#if btn.shortcut}

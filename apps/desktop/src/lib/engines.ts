@@ -34,3 +34,13 @@ export function repeatableCapture(drawer: DrawerState): number | null {
   if (active && active.captureId !== drawer.lastCaptureId) return null;
   return drawer.lastCaptureId;
 }
+
+/** Move a whole row, including disabled engines, to a final list position. */
+export function moveEngineTo(order: string[], id: string, index: number): string[] {
+  const from = order.indexOf(id);
+  if (from < 0 || from === index || index < 0 || index >= order.length) return order;
+  const next = [...order];
+  next.splice(from, 1);
+  next.splice(index, 0, id);
+  return next;
+}

@@ -5,7 +5,16 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-First public version.
+## [0.2.0] - 2026-12-29
+
+### Changed
+
+- Grouped settings by task and added a quick guide for first-time users.
+- Added distinct search icons and drag handles for reordering engines.
+- Updated the English and Russian guides and the download instructions.
+- Updated Svelte, Vite, xcap and other dependencies.
+
+## [0.1.0] - 2026-12-29
 
 ### Added
 
