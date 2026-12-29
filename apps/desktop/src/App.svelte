@@ -716,11 +716,11 @@ function isRequestedTag(tag: string): boolean {
 
         <div class="engine-list">
           {#each orderedEngines as spec, i (spec.id)}
-            {@const enabled = !settings.disabledEngines.includes(spec.id)}
-            {@const drawerOnly = isDrawerOnlyEngine(spec)}
-            {@const browserOnly = settings.browserOnlyEngines.includes(spec.id)}
-            {@const shortcutIdx = enabledIndexById.get(spec.id)}
-            <div class="engine-card" class:disabled={!enabled}>
+            {const enabled = $derived(!settings.disabledEngines.includes(spec.id))}
+            {const drawerOnly = $derived(isDrawerOnlyEngine(spec))}
+            {const browserOnly = $derived(settings.browserOnlyEngines.includes(spec.id))}
+            {const shortcutIdx = $derived(enabledIndexById.get(spec.id))}
+            <div class={["engine-card", { disabled: !enabled }]}>
               <div class="engine-left">
                 <label class="fluent-switch" aria-label={tr(`Enable ${spec.name}`, `Включить ${spec.name}`)}>
                   <input
@@ -748,8 +748,7 @@ function isRequestedTag(tag: string): boolean {
               <div class="engine-actions">
                 <button
                   type="button"
-                  class="browser-pill"
-                  class:active={browserOnly && !drawerOnly}
+                  class={["browser-pill", { active: browserOnly && !drawerOnly }]}
                   aria-pressed={browserOnly && !drawerOnly}
                   disabled={drawerOnly || settings.resultMode === "browser"}
                   title={
@@ -845,7 +844,7 @@ function isRequestedTag(tag: string): boolean {
               <span class="lang-chip missing">{tr("No OCR languages installed", "Нет установленных пакетов OCR")}</span>
             {:else}
               {#each status?.ocrLanguages ?? [] as tag (tag)}
-                <span class="lang-chip" class:matched={isRequestedTag(tag)}>{tag}</span>
+                <span class={["lang-chip", { matched: isRequestedTag(tag) }]}>{tag}</span>
               {/each}
             {/if}
             {#each ocrDiag.missing as miss (miss)}

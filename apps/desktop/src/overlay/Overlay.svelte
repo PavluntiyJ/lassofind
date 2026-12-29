@@ -517,9 +517,7 @@ onMount(() => {
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div
-  class="stage"
-  class:armed={arm !== null}
-  class:move-cursor={committedSelection !== null && !interaction}
+  class={["stage", { armed: arm !== null, "move-cursor": committedSelection !== null && !interaction }]}
   role="application"
   aria-label={tr("Screen area selection", "Выделение области экрана")}
   onpointerdown={onPointerDown}
@@ -589,8 +587,7 @@ onMount(() => {
     <div class="top-capsule" data-ui role="toolbar" tabindex="-1" aria-label={tr("Selection mode", "Режим выделения")} onmousedown={keepFocus}>
       <button
         type="button"
-        class="capsule-btn"
-        class:active={mode === "rect"}
+        class={["capsule-btn", { active: mode === "rect" }]}
         aria-pressed={mode === "rect"}
         title={tr("Rectangle (L)", "Прямоугольная область (L)")}
         onclick={() => {
@@ -608,8 +605,7 @@ onMount(() => {
       </button>
       <button
         type="button"
-        class="capsule-btn"
-        class:active={mode === "lasso"}
+        class={["capsule-btn", { active: mode === "lasso" }]}
         aria-pressed={mode === "lasso"}
         title={tr("Freehand lasso (L or hold Shift)", "Произвольная обводка (L или удерживайте Shift)")}
         onclick={() => {
@@ -674,8 +670,7 @@ onMount(() => {
           {/if}
           <button
             type="button"
-            class="bar-btn"
-            class:primary={isPrimaryButton(btn)}
+            class={["bar-btn", { primary: isPrimaryButton(btn) }]}
             disabled={submitting}
             title={isPrimaryButton(btn) ? tr("Default action (Enter)", "Выполнить по умолчанию (Enter)") : btn.label}
             onclick={() => void submit(btn.action)}
