@@ -1,10 +1,10 @@
 //! Desktop implementations of the `vs-core` platform traits.
 //!
-//! | Trait            | Windows            | Linux X11        | Linux Wayland                          |
-//! |------------------|--------------------|------------------|----------------------------------------|
-//! | `ScreenCapturer` | xcap               | xcap             | xcap → xdg-desktop-portal / wlr-screencopy |
-//! | `OcrEngine`      | WinRT              | Tesseract CLI    | Tesseract CLI                          |
-//! | `HotkeyService`  | in the Tauri shell | in the Tauri shell | portal or external `visual-search capture` |
+//! | Trait            | Windows            | Linux X11          | Linux Wayland                              |
+//! |------------------|--------------------|--------------------|--------------------------------------------|
+//! | `ScreenCapturer` | xcap               | xcap               | KWin, xdg-desktop-portal, wlr-screencopy   |
+//! | `OcrEngine`      | WinRT              | Tesseract CLI      | Tesseract CLI                              |
+//! | `HotkeyService`  | in the Tauri shell | in the Tauri shell | portal or external `lassofind capture` |
 //!
 //! See docs/architecture.md §4–§6.
 

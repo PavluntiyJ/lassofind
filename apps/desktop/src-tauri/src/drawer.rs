@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use crate::i18n::tr;
 use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::window::WindowBuilder;
 use tauri::{
@@ -246,7 +247,7 @@ impl DrawerModel {
         }
         self.upsert_text_tab(
             TEXT_TAB_ID,
-            "Текст (OCR)",
+            &tr!("Text (OCR)", "Текст (OCR)"),
             TabContent::Text {
                 text,
                 engine,
@@ -263,10 +264,10 @@ impl DrawerModel {
     pub fn open_error_tab(&mut self, message: String, capture_id: Option<u64>) {
         self.upsert_text_tab(
             ERROR_TAB_ID,
-            "Ошибка",
+            &tr!("Error", "Ошибка"),
             TabContent::Text {
                 text: message.clone(),
-                engine: "Visual Search".into(),
+                engine: "Lassofind".into(),
                 languages: Vec::new(),
                 auto_copied: false,
                 missing_languages: Vec::new(),
@@ -424,7 +425,12 @@ pub(crate) fn detect_block_title(title: &str) -> Option<BlockKind> {
     None
 }
 
-const UPLOAD_FAILED: &str = "Сайт не принял картинку автоматически.";
+fn upload_failed() -> String {
+    tr!(
+        "The site did not accept the image automatically.",
+        "Сайт не принял картинку автоматически."
+    )
+}
 const INJECT_POLL: Duration = Duration::from_millis(300);
 /// Longer than any `waitTimeoutMs` in engines.json; the script reports first.
 const INJECT_WATCH_LIMIT: Duration = Duration::from_secs(40);
@@ -443,7 +449,7 @@ fn inject_outcome(report: &InjectReport) -> Option<TabStatus> {
         "waiting" | "clicking" => None,
         "injected" | "skipped" => Some(TabStatus::Ready),
         _ => Some(TabStatus::UploadFailed {
-            message: UPLOAD_FAILED.to_owned(),
+            message: upload_failed(),
         }),
     }
 }
@@ -481,7 +487,7 @@ fn watch_inject(app: AppHandle, wv: Webview, id: String, capture_id: Option<u64>
                     if let Some(status) = inject_outcome(&report) {
                         if matches!(status, TabStatus::UploadFailed { .. }) {
                             eprintln!(
-                                "visual-search: {id}: inject {}: {}",
+                                "lassofind: {id}: inject {}: {}",
                                 report.state, report.detail
                             );
                         }
@@ -492,13 +498,13 @@ fn watch_inject(app: AppHandle, wv: Webview, id: String, capture_id: Option<u64>
                 None if seen => return,
                 None => {
                     break TabStatus::UploadFailed {
-                        message: UPLOAD_FAILED.to_owned(),
+                        message: upload_failed(),
                     };
                 }
             }
             if started.elapsed() > INJECT_WATCH_LIMIT {
                 break TabStatus::UploadFailed {
-                    message: UPLOAD_FAILED.to_owned(),
+                    message: upload_failed(),
                 };
             }
             std::thread::sleep(INJECT_POLL);
@@ -653,7 +659,12 @@ fn target_drawer_rect(
             })
         })
         .or_else(|| monitors.iter().max_by_key(|m| m.position().x))
-        .ok_or_else(|| "Не найден монитор для панели результатов".to_owned())?;
+        .ok_or_else(|| {
+            tr!(
+                "No monitor found for the results panel",
+                "Не найден монитор для панели результатов"
+            )
+        })?;
 
     let wa = chosen.work_area();
     let scale = chosen.scale_factor();
@@ -722,7 +733,7 @@ fn ensure_drawer_window(app: &AppHandle, near: Option<&MonitorInfo>) -> Result<W
     }
 
     let window = WindowBuilder::new(app, DRAWER_WINDOW)
-        .title("Visual Search")
+        .title("Lassofind")
         .decorations(false)
         .always_on_top(true)
         .resizable(true)
@@ -1040,8 +1051,12 @@ pub(crate) fn begin_engine_loading(
         })();
         let _ = tx.send(res);
     });
-    rx.recv()
-        .map_err(|_| "Панель результатов завершилась неожиданно".to_owned())?
+    rx.recv().map_err(|_| {
+        tr!(
+            "The results panel closed unexpectedly",
+            "Панель результатов завершилась неожиданно"
+        )
+    })?
 }
 
 /// Takes back the `Loading` state after a failed upload.
@@ -1065,7 +1080,8 @@ async fn open_engine_async(
             (page_url.clone(), Some(PendingInject { page_url, script }))
         }
     };
-    let parsed = Url::parse(&target_url).map_err(|e| format!("Некорректный URL: {e}"))?;
+    let parsed =
+        Url::parse(&target_url).map_err(|e| tr!("Invalid URL: {e}", "Некорректный URL: {e}"))?;
     let window = ensure_drawer_window(&app, Some(&captured.monitor))?;
 
     let opened = {
@@ -1113,8 +1129,12 @@ pub(crate) fn open_engine(
         let res = open_engine_async(app_h, engine, step, captured).await;
         let _ = tx.send(res);
     });
-    rx.recv()
-        .map_err(|_| "Панель результатов завершилась неожиданно".to_owned())?
+    rx.recv().map_err(|_| {
+        tr!(
+            "The results panel closed unexpectedly",
+            "Панель результатов завершилась неожиданно"
+        )
+    })?
 }
 
 /// Shows recognised text in the drawer's text tab.
@@ -1152,8 +1172,12 @@ pub(crate) fn show_text(
         })();
         let _ = tx.send(res);
     });
-    rx.recv()
-        .map_err(|_| "Панель результатов завершилась неожиданно".to_owned())?
+    rx.recv().map_err(|_| {
+        tr!(
+            "The results panel closed unexpectedly",
+            "Панель результатов завершилась неожиданно"
+        )
+    })?
 }
 
 /// Shows an error to the user (drawer tab or, failing that, stderr).
@@ -1167,7 +1191,7 @@ pub(crate) fn show_action_error(app: &AppHandle, message: &str, captured: &Captu
 }
 
 fn open_error(app: &AppHandle, message: &str, captured: Option<Captured>) {
-    eprintln!("visual-search: {message}");
+    eprintln!("lassofind: {message}");
     let app_h = app.clone();
     let msg = message.to_owned();
     tauri::async_runtime::spawn(async move {
@@ -1304,7 +1328,12 @@ pub(crate) async fn drawer_run_action(
         .and_then(|rt| rt.last_capture.lock().ok().and_then(|g| g.clone()))
         // The user acts on the fragment they see; never send a different one.
         .filter(|kept| kept.id == capture_id)
-        .ok_or_else(|| "Этот фрагмент больше недоступен — выполните новый захват".to_owned())?;
+        .ok_or_else(|| {
+            tr!(
+                "This image is no longer available, make a new capture",
+                "Этот фрагмент больше недоступен — выполните новый захват"
+            )
+        })?;
     crate::actions::dispatch_with_origin(&app, action, captured, true);
     Ok(())
 }
@@ -1370,7 +1399,7 @@ mod tests {
 
         model.open_engine_tab(
             &yandex,
-            "Яндекс",
+            "Yandex",
             "https://yandex.ru/images/",
             Some("https://yandex.ru/images/search?cbir_id=1"),
             None,
@@ -1410,7 +1439,7 @@ mod tests {
         // Reopening yandex reuses the existing tab instead of duplicating.
         model.open_engine_tab(
             &yandex,
-            "Яндекс",
+            "Yandex",
             "https://yandex.ru/images/",
             Some("https://yandex.ru/images/search?cbir_id=2"),
             None,
@@ -1456,7 +1485,7 @@ mod tests {
 
         model.open_engine_tab(
             &EngineId("yandex".into()),
-            "Яндекс",
+            "Yandex",
             "https://yandex.ru/images/",
             Some("https://yandex.ru/showcaptcha"),
             None,

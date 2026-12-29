@@ -17,7 +17,7 @@ use vs_core::platform::{
 };
 
 /// Environment variable that overrides the binary location.
-pub const BINARY_ENV: &str = "VS_TESSERACT";
+pub const BINARY_ENV: &str = "LASSOFIND_TESSERACT";
 
 /// `--version` and `--list-langs` answer at once on a healthy install.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -143,7 +143,7 @@ fn read_in_background(
 }
 
 impl TesseractCli {
-    /// Finds a working `tesseract` binary (`$VS_TESSERACT`, then `PATH`).
+    /// Finds a working `tesseract` binary (`$LASSOFIND_TESSERACT`, then `PATH`).
     pub fn locate() -> Option<Self> {
         let binary =
             std::env::var_os(BINARY_ENV).map_or_else(|| PathBuf::from("tesseract"), PathBuf::from);

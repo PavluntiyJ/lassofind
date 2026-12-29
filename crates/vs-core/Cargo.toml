@@ -1,6 +1,6 @@
 [package]
 name = "vs-core"
-description = "Platform-independent core of Visual Search: engine registry, geometry, image preparation, handoff protocol and platform traits."
+description = "Platform-independent core of Lassofind: engine registry, geometry, image preparation, handoff protocol and platform traits."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

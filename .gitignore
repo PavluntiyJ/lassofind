@@ -27,3 +27,6 @@ Thumbs.db
 *.capture.png
 /captures/
 /QA-*/
+
+# Prototypes are not maintained; a lock file would only raise stale alerts
+spikes/**/Cargo.lock

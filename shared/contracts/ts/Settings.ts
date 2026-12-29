@@ -4,9 +4,10 @@ import type { LanguageTag } from "./LanguageTag";
 import type { ResultMode } from "./ResultMode";
 import type { ThemePreference } from "./ThemePreference";
 import type { TranslateProvider } from "./TranslateProvider";
+import type { UiLanguage } from "./UiLanguage";
 import type { WebviewProfile } from "./WebviewProfile";
 
-export type Settings = { schemaVersion: number, 
+export type Settings = { schemaVersion: number, language: UiLanguage, 
 /**
  * Accelerator string, e.g. `Alt+S`.
  */

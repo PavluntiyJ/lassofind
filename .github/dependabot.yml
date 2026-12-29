@@ -1,0 +1,47 @@
+# Routine updates arrive once a month as one pull request per ecosystem.
+# Security updates are separate: Settings → Advanced Security → Dependabot.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      cargo:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      # These follow the versions Tauri is built against. Bump them with Tauri.
+      - dependency-name: gtk
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: pangocairo
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: libloading
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: webkit2gtk
+        update-types: ["version-update:semver-major"]
+      - dependency-name: windows
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      npm:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

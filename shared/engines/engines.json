@@ -4,7 +4,7 @@
   "engines": [
     {
       "id": "yandex",
-      "name": "Яндекс",
+      "name": "Yandex",
       "homepage": "https://yandex.ru/images/",
       "enabledByDefault": true,
       "image": { "format": "jpeg", "maxDimension": 2048, "maxBytes": 8388608, "jpegQuality": 90 },

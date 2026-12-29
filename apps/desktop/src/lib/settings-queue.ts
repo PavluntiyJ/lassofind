@@ -7,6 +7,7 @@ import type { Settings } from "$contracts";
 export function cloneSettings(source: Settings): Settings {
   return {
     schemaVersion: source.schemaVersion,
+    language: source.language,
     hotkey: source.hotkey,
     resultMode: source.resultMode,
     theme: source.theme,

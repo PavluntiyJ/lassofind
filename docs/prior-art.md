@@ -52,6 +52,8 @@
 
 ## 2. ПК: захват экрана, оверлеи, OCR
 
+*Аналоги дополнены 2026-12-29. Чем отличается этот проект: снимок не уходит на сторонние хостинги, пять поисковиков (в том числе Яндекс, SauceNAO и TinEye), нативный оверлей на Wayland. Чего нет, а у других есть: чтения QR-кодов (NormCap), лупы, пакетов в AUR и Flathub.*
+
 | Проект | Лицензия | Стек | Что берём |
 |---|---|---|---|
 | [Text-Grab](https://github.com/TheJoeFin/Text-Grab) | **MIT** | C#/.NET, WPF, Windows.Media.Ocr | Логику использования WinRT OCR и полноэкранного окна выделения как образец (это C#, поэтому переносим идеи; лицензия разрешает и код) |
@@ -60,8 +62,11 @@
 | [Flameshot](https://github.com/flameshot-org/flameshot) | GPL-3.0-or-later | C++/Qt 6 | Идеи: заморозка экрана, панель инструментов у выделения |
 | [NormCap](https://github.com/dynobo/normcap) | GPL-3.0-or-later | Python, PySide6, Tesseract | Идеи: OCR-ориентированный UX, пакетирование для 3 ОС |
 | [Greenshot](https://github.com/greenshot/greenshot), [Capture2Text](https://sourceforge.net/projects/capture2text/) | GPL-3.0 | C#, C++/Qt | Идеи |
+| [OpenCircle](https://github.com/AmerAlreyahi/OpenCircle) | MIT | Rust, iced; Windows и Linux | Самый близкий аналог. Идеи на будущее: лупа у курсора, перевод поверх картинки, захват с прокруткой |
+| [gyotaku](https://github.com/xevrion/gyotaku) | GPL-3.0 | Поиск по тексту скриншотов | Идеи: структура README, пакеты с проверкой контрольных сумм |
+| Snipping Lens | не проверено | Windows | Чего избегать: загрузки снимков на Litterbox |
 | Snipaste | Проприетарная | — | Ничего |
-| [Squigit](https://github.com/a7mddra/squigit) | Apache-2.0? **[не проверено]** | Rust + Qt overlay + PaddleOCR | Идея скачиваемых моделей для кириллицы. Чего избегать: аплоада на ImgBB |
+| [Squigit](https://github.com/squigit-org/squigit) | Apache-2.0 | Rust + Qt overlay + PaddleOCR | Идея скачиваемых моделей для кириллицы. Чего избегать: аплоада на ImgBB |
 | [Screen Inu](https://github.com/iml1s/screen_inu), [TrayOCR](https://github.com/OSpoon/TrayOCR) | не проверено | Tauri 2 + xcap / нативный OCR | Подтверждают, что связка Tauri 2 + xcap + WinRT OCR рабочая |
 
 ### Библиотеки для Rust

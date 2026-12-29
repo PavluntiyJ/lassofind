@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Visual Search",
-  "mainBinaryName": "visual-search",
+  "productName": "Lassofind",
+  "mainBinaryName": "lassofind",
   "version": "0.1.0",
-  "identifier": "dev.visualsearch.desktop",
+  "identifier": "io.github.pavluntiyj.lassofind",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",
@@ -15,7 +15,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Visual Search",
+        "title": "Lassofind",
         "width": 720,
         "height": 560,
         "minWidth": 480,
@@ -30,9 +30,11 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "deb", "appimage"],
+    "targets": ["nsis"],
     "category": "Utility",
     "shortDescription": "Select anything on screen and search it with any engine",
+    "publisher": "The Lassofind contributors",
+    "copyright": "Copyright 2026 The Lassofind contributors",
     "license": "Apache-2.0",
     "icon": [
       "icons/32x32.png",
@@ -47,12 +49,6 @@
       },
       "nsis": {
         "installMode": "currentUser"
-      }
-    },
-    "linux": {
-      "deb": {
-        "depends": ["tesseract-ocr"],
-        "recommends": ["tesseract-ocr-rus"]
       }
     }
   }

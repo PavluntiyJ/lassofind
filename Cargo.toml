@@ -14,7 +14,6 @@ publish = false
 vs-core = { path = "crates/vs-core" }
 vs-platform = { path = "crates/vs-platform" }
 vs-search = { path = "crates/vs-search" }
-anyhow = "1"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 schemars = "1"

@@ -84,7 +84,7 @@ pub enum HotkeySupport {
     Native,
     /// Through `org.freedesktop.portal.GlobalShortcuts`; the user confirms.
     Portal,
-    /// Only through a system shortcut that runs `visual-search capture`.
+    /// Only through a system shortcut that runs `lassofind capture`.
     ExternalOnly,
 }
 

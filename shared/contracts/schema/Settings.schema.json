@@ -39,8 +39,8 @@
       "description": "Engines in display order; ids missing from the registry are ignored.",
       "type": "array",
       "default": [
-        "yandex",
         "google_lens",
+        "yandex",
         "bing",
         "saucenao",
         "tineye"
@@ -54,6 +54,10 @@
       "type": "string",
       "default": "Alt+S"
     },
+    "language": {
+      "$ref": "#/$defs/UiLanguage",
+      "default": "en"
+    },
     "launchAtLogin": {
       "type": "boolean",
       "default": false
@@ -61,7 +65,6 @@
     "ocrLanguages": {
       "type": "array",
       "default": [
-        "ru",
         "en"
       ],
       "items": {
@@ -90,7 +93,7 @@
     "translateTarget": {
       "description": "Target language for translation.",
       "$ref": "#/$defs/LanguageTag",
-      "default": "ru"
+      "default": "en"
     },
     "webviewProfile": {
       "$ref": "#/$defs/WebviewProfile",
@@ -142,6 +145,14 @@
         "google",
         "yandex",
         "deepl"
+      ]
+    },
+    "UiLanguage": {
+      "description": "Language of the app's own interface.",
+      "type": "string",
+      "enum": [
+        "en",
+        "ru"
       ]
     },
     "WebviewProfile": {

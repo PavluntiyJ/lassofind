@@ -51,7 +51,7 @@ foreach ($file in $files) {
         $problems.Add("${path}: forbidden file type (secrets/captures must not be committed)")
         continue
     }
-    $item = Get-Item -LiteralPath $file
+    $item = Get-Item -LiteralPath $file -Force # dotfiles are hidden on Linux
     if ($item.Length -gt $maxBytes) {
         $problems.Add("${path}: $([math]::Round($item.Length / 1MB, 1)) MB exceeds $($maxBytes / 1MB) MB")
     }

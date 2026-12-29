@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::i18n::tr;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
 use vs_core::platform::Accelerator;
@@ -21,7 +22,7 @@ pub(crate) fn load_from(path: &Path) -> Settings {
     };
     let mut loaded: Settings = serde_json::from_str(&raw).unwrap_or_else(|e| {
         eprintln!(
-            "visual-search: invalid settings in {}, using defaults: {e}",
+            "lassofind: invalid settings in {}, using defaults: {e}",
             path.display()
         );
         Settings::default()
@@ -33,21 +34,36 @@ pub(crate) fn load_from(path: &Path) -> Settings {
 /// Atomically writes `settings` to `path` via a sibling temp file.
 pub(crate) fn save_to(path: &Path, settings: &Settings) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Не удалось создать каталог настроек: {e}"))?;
+        fs::create_dir_all(parent).map_err(|e| {
+            tr!(
+                "Could not create the settings folder: {e}",
+                "Не удалось создать каталог настроек: {e}"
+            )
+        })?;
     }
-    let json = serde_json::to_string_pretty(settings)
-        .map_err(|e| format!("Не удалось сериализовать настройки: {e}"))?;
+    let json = serde_json::to_string_pretty(settings).map_err(|e| {
+        tr!(
+            "Could not encode the settings: {e}",
+            "Не удалось сериализовать настройки: {e}"
+        )
+    })?;
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, format!("{json}\n"))
-        .map_err(|e| format!("Не удалось записать временный файл настроек: {e}"))?;
+    fs::write(&tmp, format!("{json}\n")).map_err(|e| {
+        tr!(
+            "Could not write the temporary settings file: {e}",
+            "Не удалось записать временный файл настроек: {e}"
+        )
+    })?;
     if let Err(err) = fs::rename(&tmp, path) {
         // On Windows rename fails if destination already exists on older FS layers;
         // remove-and-rename fallback preserves atomicity as closely as possible.
         let _ = fs::remove_file(path);
         if let Err(err2) = fs::rename(&tmp, path) {
             let _ = fs::remove_file(&tmp);
-            return Err(format!("Не удалось сохранить настройки ({err}; {err2})"));
+            return Err(tr!(
+                "Could not save the settings ({err}; {err2})",
+                "Не удалось сохранить настройки ({err}; {err2})"
+            ));
         }
     }
     Ok(())
@@ -57,6 +73,7 @@ pub(crate) fn init(app: &tauri::App) -> tauri::Result<()> {
     let dir = app.path().app_config_dir()?;
     let path = dir.join("settings.json");
     let loaded = load_from(&path);
+    crate::i18n::set(loaded.language);
     app.manage(SettingsState {
         path,
         settings: Mutex::new(loaded),
@@ -74,13 +91,19 @@ pub(crate) fn current(app: &AppHandle) -> Settings {
 fn set_autostart(app: &AppHandle, enabled: bool) -> Result<(), String> {
     let autolaunch = app.autolaunch();
     if enabled {
-        autolaunch
-            .enable()
-            .map_err(|e| format!("Не удалось включить автозапуск: {e}"))
+        autolaunch.enable().map_err(|e| {
+            tr!(
+                "Could not turn on autostart: {e}",
+                "Не удалось включить автозапуск: {e}"
+            )
+        })
     } else {
-        autolaunch
-            .disable()
-            .map_err(|e| format!("Не удалось отключить автозапуск: {e}"))
+        autolaunch.disable().map_err(|e| {
+            tr!(
+                "Could not turn off autostart: {e}",
+                "Не удалось отключить автозапуск: {e}"
+            )
+        })
     }
 }
 
@@ -97,10 +120,13 @@ pub(crate) fn default_settings() -> Settings {
 
 #[tauri::command]
 pub(crate) fn set_settings(app: AppHandle, mut settings: Settings) -> Result<Settings, String> {
-    let accel: Accelerator = settings
-        .hotkey
-        .parse()
-        .map_err(|e| format!("Некорректное сочетание клавиш `{}`: {e}", settings.hotkey))?;
+    let accel: Accelerator = settings.hotkey.parse().map_err(|e| {
+        tr!(
+            "Invalid shortcut `{}`: {e}",
+            "Некорректное сочетание клавиш `{}`: {e}",
+            settings.hotkey
+        )
+    })?;
     settings.hotkey = accel.to_string();
     settings.drawer_width = Settings::clamp_drawer_width(settings.drawer_width);
 
@@ -132,6 +158,7 @@ pub(crate) fn set_settings(app: AppHandle, mut settings: Settings) -> Result<Set
     if let Ok(mut guard) = state.settings.lock() {
         *guard = settings.clone();
     }
+    crate::i18n::set(settings.language);
     crate::tray::refresh(&app);
     crate::appearance::apply_settings(&app, &settings);
     let _ = app.emit("settings:changed", &settings);

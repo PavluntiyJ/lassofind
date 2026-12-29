@@ -51,6 +51,14 @@ fn monitor_info(m: &xcap::Monitor) -> PlatformResult<MonitorInfo> {
 
 impl ScreenCapturer for XcapCapturer {
     fn capabilities(&self) -> CaptureCapabilities {
+        #[cfg(target_os = "linux")]
+        if self.session.is_wayland() && super::kde::enabled() {
+            return CaptureCapabilities {
+                backend: "xdg-screenshot".into(),
+                silent: false,
+                per_monitor: false,
+            };
+        }
         CaptureCapabilities {
             backend: match self.session {
                 SessionKind::Wayland => "xcap-wayland".into(),
@@ -80,7 +88,11 @@ impl ScreenCapturer for XcapCapturer {
         if layout.monitors.is_empty() {
             return Err(PlatformError::Unsupported("no monitors reported".into()));
         }
-        // Wayland portals capture the whole desktop per request; keep it serial.
+        #[cfg(target_os = "linux")]
+        if self.session.is_wayland() && super::kde::enabled() {
+            return super::kde::capture(layout);
+        }
+        // Keep xcap's compositor-specific paths for other Wayland sessions.
         if self.session.is_wayland() || layout.monitors.len() == 1 {
             return layout
                 .monitors

@@ -1,0 +1,31 @@
+name: Search engine stopped working
+description: An engine rejects the image, shows an error or opens an empty page.
+labels: [engine]
+body:
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Engine
+      options: [Yandex, Google Lens, Bing, SauceNAO, TinEye]
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Where did it open?
+      options: [Results panel, Browser]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What do you see?
+      description: The error text, a captcha, a consent page and so on. Your country often matters.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: App version and system
+    validations:
+      required: true

@@ -68,7 +68,7 @@ describe("hotkey formatter", () => {
         shiftKey: false,
         metaKey: false,
       }),
-    ).toBe("Нажмите клавиши…");
+    ).toBe("Press the keys…");
 
     const shiftOnly = formatHotkeyEvent({
       code: "KeyS",

@@ -1,7 +1,7 @@
 #!/usr/bin/env pwsh
 <#
 .SYNOPSIS
-  Local CI for Visual Search (Windows and Linux, PowerShell 7+).
+  Local CI for Lassofind (Windows and Linux, PowerShell 7+).
 
 .DESCRIPTION
   Default (full):  hygiene, formatting, lint, codegen check, tests, licenses,
@@ -95,8 +95,8 @@ if ($Quick) {
 
 # ------------------------------------------------------------------- full --
 Invoke-Step 'cargo test' { Invoke-Native cargo @('test', '--workspace', '--locked') }
-Invoke-Step 'svelte-check' { Invoke-Native npm @('run', 'check', '--workspace', '@visual-search/desktop') }
-Invoke-Step 'vitest' { Invoke-Native npm @('run', 'test', '--workspace', '@visual-search/desktop') }
+Invoke-Step 'svelte-check' { Invoke-Native npm @('run', 'check', '--workspace', '@lassofind/desktop') }
+Invoke-Step 'vitest' { Invoke-Native npm @('run', 'test', '--workspace', '@lassofind/desktop') }
 
 if (Test-Tool 'cargo-deny') {
     Invoke-Step 'cargo deny' { Invoke-Native cargo @('deny', '--log-level', 'error', 'check') }
@@ -104,25 +104,38 @@ if (Test-Tool 'cargo-deny') {
     Skip-Step 'cargo deny' 'not installed: run scripts/bootstrap.ps1'
 }
 Invoke-Step 'npm licenses' { Invoke-Native node @((Join-Path $PSScriptRoot 'check-npm-licenses.mjs')) }
-Invoke-Step 'frontend build' { Invoke-Native npm @('run', 'build', '--workspace', '@visual-search/desktop') }
+Invoke-Step 'frontend build' { Invoke-Native npm @('run', 'build', '--workspace', '@lassofind/desktop') }
 
 # ---------------------------------------------------------------- package --
 if ($Package) {
     $dist = Join-Path $Root 'dist'
     New-Item -ItemType Directory -Force $dist | Out-Null
-    $bundles = if ($IsWindows) { 'nsis' } elseif ($IsLinux) { 'deb,appimage' } else { 'app' }
+    $bundles = if ($IsWindows) { 'nsis' } elseif ($IsLinux) { 'deb,rpm' } else { 'app' }
+    Invoke-Step 'third-party licenses' {
+        Invoke-Native node @((Join-Path $PSScriptRoot 'third-party-licenses.mjs'), 'dist/THIRD-PARTY-LICENSES.txt')
+    }
     Invoke-Step "tauri build ($bundles)" {
-        Invoke-Native npm @('run', 'tauri', '--workspace', '@visual-search/desktop', '--', 'build', '--bundles', $bundles)
+        Invoke-Native npm @('run', 'tauri', '--workspace', '@lassofind/desktop', '--', 'build', '--bundles', $bundles, '--config', 'src-tauri/tauri.package.conf.json')
+    }
+    if ($IsLinux) {
+        # AppRun resolves Exec inside the image, so it needs the relative default
+        # .desktop file, not the absolute one the deb and rpm install.
+        Invoke-Step 'tauri build (appimage)' {
+            Invoke-Native npm @('run', 'tauri', '--workspace', '@lassofind/desktop', '--', 'build', '--bundles', 'appimage', '--config', 'src-tauri/tauri.package.conf.json', '--config', 'src-tauri/tauri.appimage.conf.json')
+        }
     }
     Invoke-Step 'collect artifacts' {
         $release = Join-Path $Root 'target/release'
         $version = (Get-Content (Join-Path $Root 'apps/desktop/src-tauri/tauri.conf.json') -Raw | ConvertFrom-Json).version
         Get-ChildItem (Join-Path $release 'bundle') -Recurse -File -Include '*.exe', '*.msi', '*.deb', '*.AppImage', '*.rpm', '*.dmg' |
-            ForEach-Object { Copy-Item $_.FullName $dist -Force; Write-Host "  dist/$($_.Name)" }
+            ForEach-Object {
+                Copy-Item $_.FullName $dist -Force
+                Write-Host "  dist/$($_.Name)"
+            }
         if ($IsWindows) {
             # Portable build: the bare executable; WebView2 ships with Windows 10/11.
-            $portable = Join-Path $dist "visual-search_${version}_x64-portable.exe"
-            Copy-Item (Join-Path $release 'visual-search.exe') $portable -Force
+            $portable = Join-Path $dist "lassofind_${version}_x64-portable.exe"
+            Copy-Item (Join-Path $release 'lassofind.exe') $portable -Force
             Write-Host "  dist/$(Split-Path $portable -Leaf)"
         }
     }

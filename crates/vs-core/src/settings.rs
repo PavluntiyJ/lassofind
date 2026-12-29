@@ -40,11 +40,22 @@ pub enum ThemePreference {
     Light,
 }
 
+/// Language of the app's own interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS, schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum UiLanguage {
+    #[default]
+    En,
+    Ru,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS, schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub schema_version: u32,
+    pub language: UiLanguage,
     /// Accelerator string, e.g. `Alt+S`.
     pub hotkey: String,
     pub result_mode: ResultMode,
@@ -85,15 +96,16 @@ impl Default for Settings {
         let ids = |list: &[&str]| list.iter().map(|s| EngineId((*s).to_owned())).collect();
         Self {
             schema_version: Self::SCHEMA_VERSION,
+            language: UiLanguage::default(),
             hotkey: "Alt+S".to_owned(),
             result_mode: ResultMode::default(),
             theme: ThemePreference::default(),
             drawer_width: Self::DEFAULT_DRAWER_WIDTH,
-            engine_order: ids(&["yandex", "google_lens", "bing", "saucenao", "tineye"]),
+            engine_order: ids(&["google_lens", "yandex", "bing", "saucenao", "tineye"]),
             disabled_engines: ids(&["saucenao", "tineye"]),
             translate_provider: TranslateProvider::default(),
-            translate_target: LanguageTag("ru".to_owned()),
-            ocr_languages: vec![LanguageTag("ru".to_owned()), LanguageTag("en".to_owned())],
+            translate_target: LanguageTag("en".to_owned()),
+            ocr_languages: vec![LanguageTag("en".to_owned())],
             webview_profile: WebviewProfile::default(),
             launch_at_login: false,
             browser_only_engines: ids(&["google_lens"]),
@@ -129,6 +141,7 @@ mod tests {
         let s: Settings =
             serde_json::from_str(r#"{"hotkey":"Ctrl+Alt+F","futureField":1}"#).unwrap();
         assert_eq!(s.hotkey, "Ctrl+Alt+F");
+        assert_eq!(s.language, UiLanguage::En);
         assert_eq!(s.result_mode, ResultMode::Browser);
         assert_eq!(s.theme, ThemePreference::System);
         assert_eq!(s.drawer_width, Settings::DEFAULT_DRAWER_WIDTH);

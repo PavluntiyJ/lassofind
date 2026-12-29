@@ -4,6 +4,7 @@ import { cloneSettings, createPersistQueue } from "./settings-queue";
 
 const BASE_SETTINGS: Settings = {
   schemaVersion: 1,
+  language: "en",
   hotkey: "Alt+S",
   resultMode: "browser",
   theme: "system",

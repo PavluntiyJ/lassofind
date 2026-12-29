@@ -1,4 +1,4 @@
-//! Visual Search desktop shell. This file only wires modules together; each
+//! Lassofind desktop shell. This file only wires modules together; each
 //! module owns its state (`app.manage`) and its IPC commands.
 //!
 //! | Module           | Owns                                                        |
@@ -16,6 +16,7 @@
 
 use std::time::Duration;
 
+use crate::i18n::tr;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, WindowEvent};
 use vs_core::engines::{EngineRegistry, EngineSpec};
@@ -27,6 +28,7 @@ mod appearance;
 mod display;
 mod drawer;
 mod hotkey;
+mod i18n;
 mod ocr_flow;
 mod overlay;
 mod search_flow;
@@ -54,6 +56,7 @@ struct AppStatus {
     capture: CaptureCapabilities,
     hotkey: HotkeySupport,
     hotkey_error: Option<String>,
+    active_hotkey: Option<String>,
     ocr_engines: Vec<String>,
     ocr_languages: Vec<LanguageTag>,
     accent_hex: Option<String>,
@@ -88,8 +91,7 @@ async fn app_status(
 ) -> Result<AppStatus, String> {
     let version = app.package_info().version.to_string();
     let session = format!("{:?}", state.session);
-    let hotkey = hotkey::support(state.session);
-    let hotkey_error = hotkey::last_error(&app);
+    let kind = state.session;
     let supports_mica = appearance::supports_mica();
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -105,8 +107,9 @@ async fn app_status(
             platform: std::env::consts::OS.to_owned(),
             session,
             capture,
-            hotkey,
-            hotkey_error,
+            hotkey: hotkey::status(&app, kind),
+            hotkey_error: hotkey::last_error(&app),
+            active_hotkey: hotkey::current(&app),
             ocr_engines,
             ocr_languages,
             accent_hex: accent.map(|a| a.accent_hex()),
@@ -115,7 +118,12 @@ async fn app_status(
         }
     })
     .await
-    .map_err(|e| format!("Не удалось получить статус приложения: {e}"))
+    .map_err(|e| {
+        tr!(
+            "Could not read the app status: {e}",
+            "Не удалось получить статус приложения: {e}"
+        )
+    })
 }
 
 #[tauri::command]
@@ -137,6 +145,10 @@ fn trigger_capture(app: AppHandle) {
     {
         appearance::set_window_transitions_disabled(&main, true);
         let _ = main.hide();
+        if overlay::hides_own_windows(&app) {
+            overlay::start_capture(&app, true);
+            return;
+        }
         let handle = app.clone();
         std::thread::spawn(move || {
             // Flush DWM frames and wait briefly so the hidden Settings window
@@ -153,7 +165,7 @@ fn trigger_capture(app: AppHandle) {
 
 /// Entry point for every capture trigger (hotkey, tray, CLI).
 pub(crate) fn request_capture(app: &AppHandle) {
-    overlay::start_capture(app);
+    overlay::start_capture(app, false);
 }
 
 pub(crate) fn show_main(app: &AppHandle) {
@@ -171,12 +183,13 @@ pub fn run() {
     let registry = match EngineRegistry::bundled() {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("visual-search: bundled engines.json is invalid: {e}");
+            eprintln!("lassofind: bundled engines.json is invalid: {e}");
             std::process::exit(1);
         }
     };
 
-    let result = tauri::Builder::default()
+    let session = session::detect();
+    let builder = tauri::Builder::default()
         // Must be registered first so a second launch exits immediately.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if argv.iter().any(|a| a == CAPTURE_ARG) {
@@ -184,8 +197,14 @@ pub fn run() {
             } else {
                 show_main(app);
             }
-        }))
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        }));
+    // global-hotkey needs an X server on Linux. Native Wayland uses the portal.
+    let builder = if session.is_wayland() {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_global_shortcut::Builder::new().build())
+    };
+    let result = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_autostart::init(
@@ -193,10 +212,7 @@ pub fn run() {
             Some(vec![MINIMIZED_ARG]),
         ))
         .register_asynchronous_uri_scheme_protocol(overlay::FRAME_SCHEME, overlay::frame_protocol)
-        .manage(AppState {
-            registry,
-            session: session::detect(),
-        })
+        .manage(AppState { registry, session })
         .setup(|app| {
             settings_store::init(app)?;
             tray::init(app)?;
@@ -246,6 +262,7 @@ pub fn run() {
             settings_store::get_settings,
             settings_store::default_settings,
             settings_store::set_settings,
+            hotkey::hotkey_configure,
             hotkey::hotkey_pause,
             hotkey::hotkey_resume,
             overlay::overlay_mounted,
@@ -273,7 +290,7 @@ pub fn run() {
         .run(tauri::generate_context!());
 
     if let Err(e) = result {
-        eprintln!("visual-search: {e}");
+        eprintln!("lassofind: {e}");
         std::process::exit(1);
     }
 }

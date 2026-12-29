@@ -5,6 +5,7 @@ import type { ActionKind, DrawerState, DrawerTab, EngineSpec, Settings } from "$
 import { type AccentStatus, api } from "../lib/api";
 import { enabledEngines, repeatableCapture } from "../lib/engines";
 import { resolveKeyCode } from "../lib/hotkey";
+import { tr } from "../lib/i18n.svelte";
 import { cloneSettings } from "../lib/settings-queue";
 import { applyTheme } from "../lib/theme";
 
@@ -335,7 +336,7 @@ onMount(() => {
       <div
         class="tabs"
         role="tablist"
-        aria-label="Результаты"
+        aria-label={tr("Results", "Результаты")}
         bind:this={tabsEl}
         onwheel={onTabsWheel}
       >
@@ -353,21 +354,21 @@ onMount(() => {
             onkeydown={(e) => void onTabKeyDown(e, tab.id)}
           >
             {#if tab.status.state === "loading"}
-              <span class="dot loading" title="Загрузка"></span>
+              <span class="dot loading" title={tr("Loading", "Загрузка")}></span>
             {:else if tab.status.state === "blocked"}
-              <span class="dot warn" title="Проверка"></span>
+              <span class="dot warn" title={tr("Verification", "Проверка")}></span>
             {:else if tab.status.state === "upload_failed"}
-              <span class="dot warn" title="Картинка не загружена"></span>
+              <span class="dot warn" title={tr("The image was not uploaded", "Картинка не загружена")}></span>
             {:else if tab.status.state === "error"}
-              <span class="dot err" title="Ошибка"></span>
+              <span class="dot err" title={tr("Error", "Ошибка")}></span>
             {/if}
             <span class="tab-title">{tab.title}</span>
             <button
               type="button"
               class="tab-close"
               tabindex="-1"
-              title="Закрыть вкладку (Ctrl+W)"
-              aria-label={`Закрыть вкладку ${tab.title}`}
+              title={tr("Close tab (Ctrl+W)", "Закрыть вкладку (Ctrl+W)")}
+              aria-label={tr(`Close tab ${tab.title}`, `Закрыть вкладку ${tab.title}`)}
               onclick={(e) => void closeTab(tab.id, e)}
             >
               <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" stroke-linecap="round" /></svg>
@@ -384,9 +385,9 @@ onMount(() => {
             disabled={repeatId === null}
             class:active-toggle={pickerOpen}
             title={repeatId === null
-              ? "Фрагмент этой вкладки больше не хранится, нужен новый захват"
-              : "Отправить этот же скриншот в другой поисковик"}
-            aria-label="Добавить поиск по текущему фрагменту"
+              ? tr("This tab’s image is no longer kept, make a new capture", "Фрагмент этой вкладки больше не хранится, нужен новый захват")
+              : tr("Send the same image to another engine", "Отправить этот же скриншот в другой поисковик")}
+            aria-label={tr("Search the current image elsewhere", "Добавить поиск по текущему фрагменту")}
             onclick={() => (pickerOpen = !pickerOpen)}
           >
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
@@ -397,8 +398,8 @@ onMount(() => {
         <button
           type="button"
           class="fluent-icon-btn"
-          title="Скрыть панель (Esc)"
-          aria-label="Скрыть панель"
+          title={tr("Hide the panel (Esc)", "Скрыть панель (Esc)")}
+          aria-label={tr("Hide the panel", "Скрыть панель")}
           onclick={() => void hideDrawer()}
         >
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
@@ -415,8 +416,8 @@ onMount(() => {
           <button
             type="button"
             class="fluent-icon-btn"
-            title="Назад (Alt+←)"
-            aria-label="Назад"
+            title={tr("Back (Alt+←)", "Назад (Alt+←)")}
+            aria-label={tr("Back", "Назад")}
             onclick={() => void nav("back")}
           >
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
@@ -426,8 +427,8 @@ onMount(() => {
           <button
             type="button"
             class="fluent-icon-btn"
-            title="Вперёд (Alt+→)"
-            aria-label="Вперёд"
+            title={tr("Forward (Alt+→)", "Вперёд (Alt+→)")}
+            aria-label={tr("Forward", "Вперёд")}
             onclick={() => void nav("forward")}
           >
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
@@ -437,8 +438,8 @@ onMount(() => {
           <button
             type="button"
             class="fluent-icon-btn"
-            title="Обновить (Ctrl+R)"
-            aria-label="Обновить"
+            title={tr("Reload (Ctrl+R)", "Обновить (Ctrl+R)")}
+            aria-label={tr("Reload", "Обновить")}
             onclick={() => void nav("reload")}
           >
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
@@ -451,12 +452,12 @@ onMount(() => {
           {activeHost || activeTab.title}
         </span>
 
-        <div class="zoom-group" role="group" aria-label="Масштаб страницы">
+        <div class="zoom-group" role="group" aria-label={tr("Page zoom", "Масштаб страницы")}>
           <button
             type="button"
             class="fluent-icon-btn zoom-btn"
-            title="Уменьшить масштаб (Ctrl+-)"
-            aria-label="Уменьшить масштаб"
+            title={tr("Zoom out (Ctrl+-)", "Уменьшить масштаб (Ctrl+-)")}
+            aria-label={tr("Zoom out", "Уменьшить масштаб")}
             disabled={zoom <= 0.5}
             onclick={() => void applyZoom(zoom - 0.1)}
           >
@@ -465,7 +466,7 @@ onMount(() => {
           <button
             type="button"
             class="fluent-btn-subtle zoom-reset"
-            title="Сбросить масштаб: 100% — страница по ширине панели (Ctrl+0)"
+            title={tr("Reset zoom: 100% fits the page to the panel (Ctrl+0)", "Сбросить масштаб: 100% — страница по ширине панели (Ctrl+0)")}
             onclick={() => void applyZoom(1)}
           >
             {Math.round(zoom * 100)}%
@@ -473,8 +474,8 @@ onMount(() => {
           <button
             type="button"
             class="fluent-icon-btn zoom-btn"
-            title="Увеличить масштаб (Ctrl++)"
-            aria-label="Увеличить масштаб"
+            title={tr("Zoom in (Ctrl++)", "Увеличить масштаб (Ctrl++)")}
+            aria-label={tr("Zoom in", "Увеличить масштаб")}
             disabled={zoom >= 1.5}
             onclick={() => void applyZoom(zoom + 0.1)}
           >
@@ -485,10 +486,10 @@ onMount(() => {
         <button
           type="button"
           class="fluent-btn-subtle ext-btn"
-          title="Открыть текущую страницу в системном браузере"
+          title={tr("Open this page in the system browser", "Открыть текущую страницу в системном браузере")}
           onclick={() => void openExternal(activeTab.id)}
         >
-          <span>В браузер</span>
+          <span>{tr("In browser", "В браузер")}</span>
           <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
             <path d="M6.5 3.5h6v6M12.5 3.5l-6.8 6.8M6.5 4.5H4a1 1 0 0 0-1 1v6.5a1 1 0 0 0 1 1h6.5a1 1 0 0 0 1-1V9.5" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
@@ -499,7 +500,7 @@ onMount(() => {
     <!-- Inline "+ Another Engine" Picker for the Same RAM Screenshot -->
     {#if pickerOpen && repeatId !== null}
       <div class="engine-picker">
-        <span class="type-caption picker-label">Тот же фрагмент →</span>
+        <span class="type-caption picker-label">{tr("Same image →", "Тот же фрагмент →")}</span>
         <div class="picker-chips">
           {#each pickerEngines as spec (spec.id)}
             {@const opensExternal =
@@ -512,7 +513,7 @@ onMount(() => {
             >
               <span>{spec.name}</span>
               {#if opensExternal}
-                <span class="ext-mark" title="Откроется в браузере">↗</span>
+                <span class="ext-mark" title={tr("Opens in the browser", "Откроется в браузере")}>↗</span>
               {/if}
             </button>
           {/each}
@@ -528,14 +529,14 @@ onMount(() => {
             class="fluent-btn chip-btn"
             onclick={() => void runOnLastCapture({ kind: "translate" })}
           >
-            Перевести
+            {tr("Translate", "Перевести")}
           </button>
           <button
             type="button"
             class="fluent-btn chip-btn"
             onclick={() => void runOnLastCapture({ kind: "copy_image" })}
           >
-            Копировать
+            {tr("Copy", "Копировать")}
           </button>
         </div>
       </div>
@@ -547,9 +548,9 @@ onMount(() => {
         <div class="fluent-infobar" data-severity="warning">
           <div class="banner-text">
             {#if activeTab.status.kind === "consent"}
-              <strong>Страница согласия</strong> — подтвердите ниже или откройте в своём браузере.
+              <strong>{tr("Consent page", "Страница согласия")}</strong> {tr("— confirm it below or open it in your browser.", "— подтвердите ниже или откройте в своём браузере.")}
             {:else}
-              <strong>Поисковик запросил проверку (капчу)</strong> — можно открыть страницу в основном браузере.
+              <strong>{tr("The engine asks for verification (captcha)", "Поисковик запросил проверку (капчу)")}</strong> {tr("— you can open the page in your main browser.", "— можно открыть страницу в основном браузере.")}
             {/if}
           </div>
           <div class="banner-actions">
@@ -558,7 +559,7 @@ onMount(() => {
               class="fluent-btn-accent"
               onclick={() => void openExternal(activeTab.id)}
             >
-              Открыть в браузере
+              {tr("Open in browser", "Открыть в браузере")}
             </button>
             {#if activeTab.content.type === "engine"}
               {@const engId = activeTab.content.engineId}
@@ -567,13 +568,13 @@ onMount(() => {
                 class="fluent-btn"
                 onclick={() => void alwaysOpenEngineInBrowser(engId, activeTab.id)}
               >
-                Всегда в браузере
+                {tr("Always in browser", "Всегда в браузере")}
               </button>
             {/if}
             <button
               type="button"
               class="fluent-icon-btn"
-              aria-label="Скрыть уведомление"
+              aria-label={tr("Hide the notice", "Скрыть уведомление")}
               onclick={() => void api.drawerDismissBlock(activeTab.id)}
             >
               <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" stroke-linecap="round" /></svg>
@@ -590,9 +591,9 @@ onMount(() => {
           <div class="banner-text">
             <strong>{activeTab.status.message}</strong>
             {#if repeatId !== null}
-              Скопируйте фрагмент и вставьте его на странице или повторите попытку.
+              {tr("Copy the image and paste it on the page, or try again.", "Скопируйте фрагмент и вставьте его на странице или повторите попытку.")}
             {:else}
-              Выполните новый захват.
+              {tr("Make a new capture.", "Выполните новый захват.")}
             {/if}
           </div>
           <div class="banner-actions">
@@ -603,20 +604,20 @@ onMount(() => {
                 class="fluent-btn-accent"
                 onclick={() => void runOnLastCapture({ kind: "copy_image" })}
               >
-                Копировать фрагмент
+                {tr("Copy the image", "Копировать фрагмент")}
               </button>
               <button
                 type="button"
                 class="fluent-btn"
                 onclick={() => void runOnLastCapture({ kind: "search", engineId: engId })}
               >
-                Повторить
+                {tr("Retry", "Повторить")}
               </button>
             {/if}
             <button
               type="button"
               class="fluent-icon-btn"
-              aria-label="Скрыть уведомление"
+              aria-label={tr("Hide the notice", "Скрыть уведомление")}
               onclick={() => void api.drawerDismissBlock(activeTab.id)}
             >
               <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" stroke-linecap="round" /></svg>
@@ -633,7 +634,7 @@ onMount(() => {
           <button
             type="button"
             class="fluent-icon-btn"
-            aria-label="Закрыть"
+            aria-label={tr("Close", "Закрыть")}
             onclick={() => (actionError = null)}
           >
             <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" stroke-linecap="round" /></svg>
@@ -651,9 +652,9 @@ onMount(() => {
   {#if !activeTab}
     <div class="empty-state">
       <div class="empty-card">
-        <p class="type-body-strong">Нет активных вкладок</p>
+        <p class="type-body-strong">{tr("No open tabs", "Нет активных вкладок")}</p>
         <p class="type-caption">
-          Выделите область на экране или отправьте последний фрагмент в другой поисковик.
+          {tr("Select an area of the screen, or send the last image to another engine.", "Выделите область на экране или отправьте последний фрагмент в другой поисковик.")}
         </p>
         <div class="empty-actions">
           <button
@@ -661,14 +662,14 @@ onMount(() => {
             class="fluent-btn-accent"
             onclick={() => void api.triggerCapture()}
           >
-            Выделить область
+            {tr("Select an area", "Выделить область")}
           </button>
           <button
             type="button"
             class="fluent-btn"
             onclick={() => void api.drawerOpenSettings()}
           >
-            Настройки
+            {tr("Settings", "Настройки")}
           </button>
         </div>
       </div>
@@ -677,7 +678,7 @@ onMount(() => {
     <div class="panel-body">
       <div class="fluent-infobar" data-severity="error">
         <div class="error-content">
-          <strong class="type-body-strong">Не удалось выполнить действие</strong>
+          <strong class="type-body-strong">{tr("The action failed", "Не удалось выполнить действие")}</strong>
           <p class="error-msg">{activeTab.status.message}</p>
           <div class="error-actions">
             <button
@@ -685,14 +686,14 @@ onMount(() => {
               class="fluent-btn"
               onclick={() => void api.drawerOpenSettings()}
             >
-              Открыть настройки
+              {tr("Open settings", "Открыть настройки")}
             </button>
             <button
               type="button"
               class="fluent-btn-subtle"
               onclick={() => void api.triggerCapture()}
             >
-              Новый захват
+              {tr("New capture", "Новый захват")}
             </button>
           </div>
         </div>
@@ -702,35 +703,34 @@ onMount(() => {
     <div class="panel-body ocr-pane">
       <div class="ocr-header">
         <div class="ocr-meta">
-          <span class="type-caption">Движок: {activeTab.content.engine}</span>
+          <span class="type-caption">{tr("Engine:", "Движок:")} {activeTab.content.engine}</span>
           {#each activeTab.content.languages as lang (lang)}
             <span class="meta-pill">{lang}</span>
           {/each}
           {#if activeTab.content.autoCopied}
-            <span class="meta-pill success">Скопировано</span>
+            <span class="meta-pill success">{tr("Copied", "Скопировано")}</span>
           {/if}
         </div>
-        <span class="type-caption">{textStats.words} сл. · {textStats.chars} симв.</span>
+        <span class="type-caption">{textStats.words} {tr("words", "сл.")} · {textStats.chars} {tr("characters", "симв.")}</span>
       </div>
 
       {#if activeTab.content.missingLanguages.length > 0}
         <div class="fluent-infobar" data-severity="warning" role="status">
           <span>
-            Не установлен язык распознавания: {activeTab.content.missingLanguages.join(", ")}. Текст на
-            нём мог распознаться с ошибками.
+            {tr("Recognition language not installed:", "Не установлен язык распознавания:")} {activeTab.content.missingLanguages.join(", ")}{tr(". Text in it may contain mistakes.", ". Текст на нём мог распознаться с ошибками.")}
           </span>
           <button
             type="button"
             class="fluent-btn infobar-btn"
             onclick={() => void openLanguageSettings()}
           >
-            Параметры языка
+            {tr("Language settings", "Параметры языка")}
           </button>
         </div>
       {/if}
 
       <textarea
-        aria-label="Распознанный текст"
+        aria-label={tr("Recognised text", "Распознанный текст")}
         class="fluent-textarea ocr-textarea"
         bind:value={editableText}
         spellcheck="false"
@@ -743,7 +743,7 @@ onMount(() => {
           disabled={editableText.trim().length === 0}
           onclick={() => void copyOcr()}
         >
-          {copied ? "Скопировано" : "Копировать"}
+          {copied ? tr("Copied", "Скопировано") : tr("Copy", "Копировать")}
         </button>
         <button
           type="button"
@@ -751,7 +751,7 @@ onMount(() => {
           disabled={editableText.trim().length === 0}
           onclick={() => void translateOcr()}
         >
-          Перевести
+          {tr("Translate", "Перевести")}
         </button>
         {#if repeatId !== null}
           <button
@@ -759,7 +759,7 @@ onMount(() => {
             class="fluent-btn-subtle"
             onclick={() => (pickerOpen = !pickerOpen)}
           >
-            Искать фрагмент в…
+            {tr("Search this image in…", "Искать фрагмент в…")}
           </button>
         {/if}
       </div>

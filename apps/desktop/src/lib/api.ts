@@ -24,6 +24,7 @@ export interface AppStatus extends AccentStatus {
   capture: CaptureCapabilities;
   hotkey: HotkeySupport;
   hotkeyError: string | null;
+  activeHotkey: string | null;
   ocrEngines: string[];
   ocrLanguages: LanguageTag[];
 }
@@ -38,14 +39,14 @@ export const api = {
   defaultSettings: () => invoke<Settings>("default_settings"),
   setSettings: (settings: Settings) => invoke<Settings>("set_settings", { settings }),
   triggerCapture: () => invoke<void>("trigger_capture"),
+  hotkeyConfigure: () => invoke<void>("hotkey_configure"),
   hotkeyPause: () => invoke<void>("hotkey_pause"),
   hotkeyResume: () => invoke<void>("hotkey_resume"),
   copyText: (text: string) => invoke<void>("copy_text", { text }),
   openLanguageSettings: () => invoke<void>("open_language_settings"),
   overlayMounted: (label: string) => invoke<OverlayArm | null>("overlay_mounted", { label }),
   overlayReady: (epoch: number, label: string) => invoke<void>("overlay_ready", { epoch, label }),
-  overlayActiveSelection: (epoch: number, sourceLabel: string) =>
-    invoke<void>("overlay_active_selection", { epoch, sourceLabel }),
+  overlayActiveSelection: (epoch: number) => invoke<void>("overlay_active_selection", { epoch }),
   overlaySubmit: (submit: OverlaySubmit) => invoke<void>("overlay_submit", { submit }),
   overlayCancel: (epoch: number) => invoke<void>("overlay_cancel", { epoch }),
   drawerGetState: () => invoke<DrawerState>("drawer_get_state"),

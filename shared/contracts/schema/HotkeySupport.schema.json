@@ -13,7 +13,7 @@
       "const": "portal"
     },
     {
-      "description": "Only through a system shortcut that runs `visual-search capture`.",
+      "description": "Only through a system shortcut that runs `lassofind capture`.",
       "type": "string",
       "const": "external_only"
     }

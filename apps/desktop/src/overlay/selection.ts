@@ -18,6 +18,19 @@ export interface ViewportSize {
   height: number;
 }
 
+/** Partition the dimmed area into non-overlapping solid compositor layers. */
+export function dimPanels(rect: CssRect | null, width: number, height: number): CssRect[] {
+  const r = rect ? clampRect(rect, { width, height }) : { x: 0, y: 0, width: 0, height: 0 };
+  const right = r.x + r.width;
+  const bottom = r.y + r.height;
+  return [
+    { x: 0, y: 0, width, height: r.y },
+    { x: 0, y: bottom, width, height: height - bottom },
+    { x: 0, y: r.y, width: r.x, height: r.height },
+    { x: right, y: r.y, width: width - right, height: r.height },
+  ];
+}
+
 export interface BarPosition {
   left: number;
   top: number;
@@ -198,13 +211,20 @@ export function isUsableSelection(rect: CssRect): boolean {
   return rect.width >= MIN_SELECTION_CSS && rect.height >= MIN_SELECTION_CSS;
 }
 
-export function appendLassoPoint(points: CssPoint[], next: CssPoint): CssPoint[] {
-  const last = points[points.length - 1];
-  if (!last) return [next];
-  const dx = next.x - last.x;
-  const dy = next.y - last.y;
-  if (dx * dx + dy * dy < LASSO_MIN_STEP_SQ) return points;
-  return [...points, next];
+/** Preserve every useful sample, copying the existing path at most once per frame. */
+export function appendLassoPoints(points: CssPoint[], samples: CssPoint[]): CssPoint[] {
+  let result = points;
+  for (const next of samples) {
+    const last = result.at(-1);
+    if (last) {
+      const dx = next.x - last.x;
+      const dy = next.y - last.y;
+      if (dx * dx + dy * dy < LASSO_MIN_STEP_SQ) continue;
+    }
+    if (result === points) result = points.slice();
+    result.push(next);
+  }
+  return result;
 }
 
 export function toFramePhysicalPoint(

@@ -247,7 +247,7 @@ fn window_thread(events: Sender<&'static str>, ready: &Sender<Result<isize, Stri
                 return;
             }
         };
-        let class_name = w!("VisualSearchDisplayWatcher");
+        let class_name = w!("LassofindDisplayWatcher");
         let class = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: hinstance.into(),
@@ -262,7 +262,7 @@ fn window_thread(events: Sender<&'static str>, ready: &Sender<Result<isize, Stri
         let created = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             class_name,
-            w!("Visual Search display watcher"),
+            w!("Lassofind display watcher"),
             // No WS_VISIBLE, and ShowWindow is never called.
             WS_POPUP,
             0,

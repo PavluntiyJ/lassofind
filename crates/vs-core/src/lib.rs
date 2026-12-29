@@ -1,4 +1,4 @@
-//! Platform-independent core of Visual Search.
+//! Platform-independent core of Lassofind.
 //!
 //! Nothing in this crate touches the operating system: it must compile for
 //! desktop targets today and for Android/iOS (through UniFFI) later. Anything

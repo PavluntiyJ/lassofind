@@ -2,6 +2,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::i18n::tr;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 use vs_core::engines::{EngineId, Strategy};
@@ -41,16 +42,23 @@ pub(crate) fn run_with_origin(
     from_drawer: bool,
 ) -> Result<(), String> {
     let app_state = app.state::<crate::AppState>();
-    let engine = app_state
-        .registry
-        .get(engine_id.as_str())
-        .ok_or_else(|| format!("Неизвестный поисковик: {}", engine_id.0))?;
-    let encoded = encode_for_upload(&captured.image, &engine.image)
-        .map_err(|e| format!("Не удалось подготовить изображение: {e}"))?;
+    let engine = app_state.registry.get(engine_id.as_str()).ok_or_else(|| {
+        tr!(
+            "Unknown search engine: {}",
+            "Неизвестный поисковик: {}",
+            engine_id.0
+        )
+    })?;
+    let encoded = encode_for_upload(&captured.image, &engine.image).map_err(|e| {
+        tr!(
+            "Could not prepare the image: {e}",
+            "Не удалось подготовить изображение: {e}"
+        )
+    })?;
 
     let settings = crate::settings_store::current(app);
     let lang = if settings.translate_target.0.trim().is_empty() {
-        "ru".to_owned()
+        "en".to_owned()
     } else {
         settings.translate_target.0.clone()
     };
@@ -82,16 +90,25 @@ pub(crate) fn run_with_origin(
             if target == Target::Drawer {
                 crate::drawer::fail_engine_loading(app, engine_id, captured.id);
             }
-            format!("Ошибка отправки в {}: {e}", engine.name)
+            tr!(
+                "Could not send the image to {}: {e}",
+                "Ошибка отправки в {}: {e}",
+                engine.name
+            )
         })?;
 
     match target {
         Target::Browser => match step {
-            SearchStep::OpenUrl(url) | SearchStep::OpenHandoff(url) => app
-                .opener()
-                .open_url(&url, None::<&str>)
-                .map_err(|e| format!("Не удалось открыть браузер: {e}")),
-            SearchStep::Inject { .. } => Err(format!(
+            SearchStep::OpenUrl(url) | SearchStep::OpenHandoff(url) => {
+                app.opener().open_url(&url, None::<&str>).map_err(|e| {
+                    tr!(
+                        "Could not open the browser: {e}",
+                        "Не удалось открыть браузер: {e}"
+                    )
+                })
+            }
+            SearchStep::Inject { .. } => Err(tr!(
+                "{} works only in the results panel",
                 "{} поддерживает только встроенную панель результатов",
                 engine.name
             )),

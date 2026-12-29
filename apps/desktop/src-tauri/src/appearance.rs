@@ -2,7 +2,9 @@
 //! with opaque fallbacks on Windows 10 and Linux.
 
 use tauri::utils::config::WindowEffectsConfig;
-use tauri::window::{Color, Effect, EffectState, EffectsBuilder};
+use tauri::window::Color;
+#[cfg(windows)]
+use tauri::window::{Effect, EffectState, EffectsBuilder};
 use tauri::{AppHandle, Manager, Theme, Webview, WebviewWindow, Window};
 use vs_core::settings::{Settings, ThemePreference};
 
@@ -31,6 +33,7 @@ fn solid_background(pref: ThemePreference, window_theme: Option<Theme>) -> Color
     }
 }
 
+#[cfg(windows)]
 fn mica_effects_with_state(pref: ThemePreference, state: EffectState) -> WindowEffectsConfig {
     let effect = match pref {
         ThemePreference::System => Effect::Mica,
@@ -40,10 +43,12 @@ fn mica_effects_with_state(pref: ThemePreference, state: EffectState) -> WindowE
     EffectsBuilder::new().effect(effect).state(state).build()
 }
 
+#[cfg(windows)]
 fn mica_effects(pref: ThemePreference) -> WindowEffectsConfig {
     mica_effects_with_state(pref, EffectState::FollowsWindowActiveState)
 }
 
+#[cfg(windows)]
 fn mica_effects_active(pref: ThemePreference) -> WindowEffectsConfig {
     mica_effects_with_state(pref, EffectState::Active)
 }

@@ -48,7 +48,7 @@ const seen = new Map();
 })(tree.dependencies);
 
 const bad = [...seen.values()].filter(
-  (p) => !p.name.startsWith("@visual-search/") && !allowed(p.license),
+  (p) => !p.name.startsWith("@lassofind/") && !allowed(p.license),
 );
 if (bad.length) {
   console.error("Disallowed npm licenses:");

@@ -1,5 +1,5 @@
 {
-  "name": "visual-search",
+  "name": "lassofind",
   "private": true,
   "license": "Apache-2.0",
   "description": "Circle-to-Search style visual search for the desktop: freeze the screen, select, search with any engine.",
@@ -15,7 +15,7 @@
     "ci:quick": "pwsh -NoProfile -File scripts/ci.ps1 -Quick",
     "package": "pwsh -NoProfile -File scripts/ci.ps1 -Package",
     "codegen": "cargo xtask codegen",
-    "dev": "npm run tauri --workspace @visual-search/desktop -- dev",
+    "dev": "npm run tauri --workspace @lassofind/desktop -- dev",
     "lint": "biome ci .",
     "format": "biome format --write ."
   },

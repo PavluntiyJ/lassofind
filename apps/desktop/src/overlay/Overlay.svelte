@@ -5,9 +5,10 @@ import { onMount } from "svelte";
 import type { ActionButton, ActionKind, OverlayArm, Settings } from "$contracts";
 import { type AccentStatus, api } from "../lib/api";
 import { resolveKeyCode } from "../lib/hotkey";
+import { tr } from "../lib/i18n.svelte";
 import { applyTheme } from "../lib/theme";
 import {
-  appendLassoPoint,
+  appendLassoPoints,
   boundingCssRect,
   buildSelection,
   type CssPoint,
@@ -16,6 +17,7 @@ import {
   computeBarPosition,
   computeHandlePosition,
   computeSizePillPosition,
+  dimPanels,
   exactViewport,
   isUsableSelection,
   matchOverlayShortcut,
@@ -46,14 +48,13 @@ const HANDLES: { id: ResizeHandle; cursor: string }[] = [
 ];
 
 const win = getCurrentWebviewWindow();
-const maskId = `vs-dim-${Math.random().toString(36).slice(2, 9)}`;
 
 let arm = $state<OverlayArm | null>(null);
 let mode = $state<"rect" | "lasso">("rect");
 let dragUsesLasso = $state(false);
-let interaction = $state<Interaction | null>(null);
+let interaction = $state.raw<Interaction | null>(null);
 let dragRect = $state<CssRect | null>(null);
-let lassoPoints = $state<CssPoint[]>([]);
+let lassoPoints = $state.raw<CssPoint[]>([]);
 let committedSelection = $state<{ rect: CssRect; mode: "rect" | "lasso" } | null>(null);
 
 let frameSize = $state({ width: 1, height: 1 });
@@ -123,6 +124,9 @@ const lassoPath = $derived.by(() => {
 
 const closedLassoPath = $derived(lassoPath ? `${lassoPath} Z` : "");
 
+// Keep the rectangular drag path free of full-screen SVG rasterization.
+const panels = $derived(dimPanels(activeRect, viewportW, viewportH));
+
 const primaryAction = $derived.by((): ActionKind | null => {
   if (!arm) return null;
   const first = arm.actions.find((b) => b.action.kind === "search") ?? arm.actions[0];
@@ -140,6 +144,7 @@ function syncViewport() {
 }
 
 function clearSelectionState() {
+  cancelDragFrame();
   interaction = null;
   dragUsesLasso = false;
   dragRect = null;
@@ -227,7 +232,7 @@ function beginHandleResize(handle: ResizeHandle, e: PointerEvent) {
   if (e.button !== 0 || !committedSelection || !arm) return;
   e.stopPropagation();
   e.preventDefault();
-  void win.setFocus();
+  void api.overlayActiveSelection(arm.epoch);
   (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
   submitError = null;
   interaction = {
@@ -244,8 +249,7 @@ function onPointerDown(e: PointerEvent) {
   if ((e.target as HTMLElement)?.closest("[data-ui]")) return;
   if (!arm) return;
 
-  void win.setFocus();
-  void api.overlayActiveSelection(arm.epoch, win.label);
+  void api.overlayActiveSelection(arm.epoch);
   submitError = null;
   const pt = pointFromEvent(e);
 
@@ -276,15 +280,36 @@ function onPointerDown(e: PointerEvent) {
   interaction = { kind: "draw", start: pt, useLasso };
 }
 
+let dragFrame: number | null = null;
+let pendingPoints: CssPoint[] = [];
+
+function cancelDragFrame() {
+  if (dragFrame !== null) cancelAnimationFrame(dragFrame);
+  dragFrame = null;
+  pendingPoints = [];
+}
+
 function onPointerMove(e: PointerEvent) {
   if (!interaction) return;
   const pt = pointFromEvent(e);
+  if (interaction.kind === "draw" && interaction.useLasso) pendingPoints.push(pt);
+  else pendingPoints[0] = pt;
+  if (dragFrame === null) dragFrame = requestAnimationFrame(flushDrag);
+}
+
+function flushDrag() {
+  dragFrame = null;
+  const points = pendingPoints;
+  pendingPoints = [];
+  const pt = points.at(-1);
+  if (!interaction || !pt) return;
   const vp = { width: viewportW, height: viewportH };
 
   if (interaction.kind === "move") {
     const { origin, start, lasso } = interaction;
     dragRect = moveCssRect(origin, pt.x - start.x, pt.y - start.y, vp, pxScale);
-    lassoPoints = translatePoints(lasso, dragRect.x - origin.x, dragRect.y - origin.y);
+    if (lasso.length)
+      lassoPoints = translatePoints(lasso, dragRect.x - origin.x, dragRect.y - origin.y);
     return;
   }
   if (interaction.kind === "resize") {
@@ -299,7 +324,7 @@ function onPointerMove(e: PointerEvent) {
     return;
   }
   if (interaction.useLasso) {
-    lassoPoints = appendLassoPoint(lassoPoints, pt);
+    lassoPoints = appendLassoPoints(lassoPoints, points);
   } else {
     dragRect = normalizeCssRect(interaction.start, pt);
   }
@@ -307,6 +332,10 @@ function onPointerMove(e: PointerEvent) {
 
 function finishPointerInteraction(e: PointerEvent) {
   if (!interaction) return;
+  // A fast release may arrive before the first animation frame.
+  if (dragFrame !== null) cancelAnimationFrame(dragFrame);
+  if (e.type === "pointerup") pendingPoints.push(pointFromEvent(e));
+  flushDrag();
   const current = interaction;
   try {
     (e.currentTarget as HTMLElement).releasePointerCapture?.(e.pointerId);
@@ -368,6 +397,8 @@ function onKeyDown(e: KeyboardEvent) {
       mode = mode === "rect" ? "lasso" : "rect";
       return;
     case "select-all":
+      cancelDragFrame();
+      void api.overlayActiveSelection(arm.epoch);
       interaction = null;
       lassoPoints = [];
       dragRect = null;
@@ -476,6 +507,7 @@ onMount(() => {
 
   return () => {
     disposed = true;
+    cancelDragFrame();
     window.removeEventListener("resize", syncViewport);
     window.removeEventListener("keydown", onKeyDown);
     for (const u of unlisteners) u();
@@ -489,7 +521,7 @@ onMount(() => {
   class:armed={arm !== null}
   class:move-cursor={committedSelection !== null && !interaction}
   role="application"
-  aria-label="Выделение области экрана"
+  aria-label={tr("Screen area selection", "Выделение области экрана")}
   onpointerdown={onPointerDown}
   onpointermove={onPointerMove}
   onpointerup={finishPointerInteraction}
@@ -506,34 +538,13 @@ onMount(() => {
       onerror={onFrameError}
     />
 
-    <svg class="dim-svg" width={viewportW} height={viewportH} aria-hidden="true">
-      <defs>
-        <mask id={maskId}>
-          <rect x="0" y="0" width={viewportW} height={viewportH} fill="white" />
-          {#if effectiveMode === "lasso" && lassoPoints.length >= 3}
-            <path d={closedLassoPath} fill="black" />
-          {:else if activeRect && activeRect.width > 0 && activeRect.height > 0}
-            <rect
-              x={activeRect.x}
-              y={activeRect.y}
-              width={activeRect.width}
-              height={activeRect.height}
-              fill="black"
-            />
-          {/if}
-        </mask>
-      </defs>
-
-      <rect
-        x="0"
-        y="0"
-        width={viewportW}
-        height={viewportH}
-        fill="rgba(0, 0, 0, 0.44)"
-        mask={`url(#${maskId})`}
-      />
-
-      {#if effectiveMode === "lasso" && lassoPath}
+    {#if effectiveMode === "lasso" && lassoPath}
+      <svg class="dim-svg" width={viewportW} height={viewportH} aria-hidden="true">
+        <path
+          d={`M0 0H${viewportW}V${viewportH}H0Z${closedLassoPath}`}
+          fill="rgba(0, 0, 0, 0.44)"
+          fill-rule="evenodd"
+        />
         <path
           d={interaction?.kind === "draw" ? lassoPath : closedLassoPath}
           fill="none"
@@ -541,27 +552,23 @@ onMount(() => {
           stroke-width="2"
           stroke-linejoin="round"
         />
-      {:else if activeRect && activeRect.width > 0 && activeRect.height > 0}
-        <rect
-          x={activeRect.x}
-          y={activeRect.y}
-          width={activeRect.width}
-          height={activeRect.height}
-          fill="none"
-          stroke="var(--accent)"
-          stroke-width="2"
-        />
-        <rect
-          x={activeRect.x + 1}
-          y={activeRect.y + 1}
-          width={Math.max(0, activeRect.width - 2)}
-          height={Math.max(0, activeRect.height - 2)}
-          fill="none"
-          stroke="rgba(255, 255, 255, 0.72)"
-          stroke-width="1"
-        />
+      </svg>
+    {:else}
+      {#each panels as panel}
+        <div
+          class="dim-panel"
+          style:transform={`translate3d(${panel.x}px,${panel.y}px,0) scale(${panel.width},${panel.height})`}
+        ></div>
+      {/each}
+      {#if activeRect && activeRect.width > 0 && activeRect.height > 0}
+        <div
+          class="rect-outline"
+          style:transform={`translate3d(${activeRect.x}px,${activeRect.y}px,0)`}
+          style:width={`${activeRect.width}px`}
+          style:height={`${activeRect.height}px`}
+        ></div>
       {/if}
-    </svg>
+    {/if}
 
     {#if hasSelection && effectiveMode === "rect" && activeRect}
       {#each HANDLES as h (h.id)}
@@ -572,20 +579,20 @@ onMount(() => {
           tabindex="-1"
           onmousedown={keepFocus}
           style={`${handleStyle(h.id, activeRect)}cursor:${h.cursor};`}
-          aria-label={`Изменить размер (${h.id})`}
+          aria-label={tr(`Resize (${h.id})`, `Изменить размер (${h.id})`)}
           onpointerdown={(e) => beginHandleResize(h.id, e)}
         ></button>
       {/each}
     {/if}
 
     <!-- Top Snipping Tool Acrylic Capsule -->
-    <div class="top-capsule" data-ui role="toolbar" tabindex="-1" aria-label="Режим выделения" onmousedown={keepFocus}>
+    <div class="top-capsule" data-ui role="toolbar" tabindex="-1" aria-label={tr("Selection mode", "Режим выделения")} onmousedown={keepFocus}>
       <button
         type="button"
         class="capsule-btn"
         class:active={mode === "rect"}
         aria-pressed={mode === "rect"}
-        title="Прямоугольная область (L)"
+        title={tr("Rectangle (L)", "Прямоугольная область (L)")}
         onclick={() => {
           mode = "rect";
           if (committedSelection) {
@@ -597,14 +604,14 @@ onMount(() => {
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
           <rect x="2.5" y="3" width="11" height="10" rx="1.5" stroke-dasharray="2.5 1.8" />
         </svg>
-        <span>Рамка</span>
+        <span>{tr("Rectangle", "Рамка")}</span>
       </button>
       <button
         type="button"
         class="capsule-btn"
         class:active={mode === "lasso"}
         aria-pressed={mode === "lasso"}
-        title="Произвольная обводка (L или удерживайте Shift)"
+        title={tr("Freehand lasso (L or hold Shift)", "Произвольная обводка (L или удерживайте Shift)")}
         onclick={() => {
           mode = "lasso";
         }}
@@ -613,14 +620,14 @@ onMount(() => {
           <path d="M5 12c-2.2-.8-3-3.2-2-5.4 1.2-2.6 4.4-3.7 7.1-2.6 2.5 1 3.4 3.7 2 5.9-1 1.6-3 2.3-4.8 1.9" stroke-linecap="round" />
           <circle cx="5.2" cy="12" r="1.4" />
         </svg>
-        <span>Обводка</span>
+        <span>{tr("Lasso", "Обводка")}</span>
       </button>
       <span class="capsule-sep" aria-hidden="true"></span>
       <button
         type="button"
         class="capsule-btn subtle"
-        title="Закрыть оверлей (Esc)"
-        aria-label="Закрыть оверлей"
+        title={tr("Close the overlay (Esc)", "Закрыть оверлей (Esc)")}
+        aria-label={tr("Close the overlay", "Закрыть оверлей")}
         onclick={() => void cancel()}
       >
         <kbd class="kbd-badge">Esc</kbd>
@@ -632,7 +639,7 @@ onMount(() => {
         class="size-pill"
         bind:clientWidth={sizePillW}
         bind:clientHeight={sizePillH}
-        style={`left:${sizePillPos.left}px;top:${sizePillPos.top}px;`}
+        style:transform={`translate3d(${sizePillPos.left}px,${sizePillPos.top}px,0)`}
       >
         {physDims.w} × {physDims.h}
       </div>
@@ -655,7 +662,7 @@ onMount(() => {
         data-ui
         role="toolbar"
         tabindex="-1"
-        aria-label="Действия с выделением"
+        aria-label={tr("Actions for the selection", "Действия с выделением")}
         onmousedown={keepFocus}
         bind:clientWidth={barW}
         bind:clientHeight={barH}
@@ -670,7 +677,7 @@ onMount(() => {
             class="bar-btn"
             class:primary={isPrimaryButton(btn)}
             disabled={submitting}
-            title={isPrimaryButton(btn) ? "Выполнить по умолчанию (Enter)" : btn.label}
+            title={isPrimaryButton(btn) ? tr("Default action (Enter)", "Выполнить по умолчанию (Enter)") : btn.label}
             onclick={() => void submit(btn.action)}
           >
             {#if btn.action.kind === "copy_image"}
@@ -733,7 +740,31 @@ onMount(() => {
     width: 100%;
     height: 100%;
     object-fit: fill;
+    will-change: transform;
     pointer-events: none;
+  }
+
+  .dim-panel,
+  .rect-outline,
+  .size-pill {
+    position: absolute;
+    top: 0;
+    left: 0;
+    pointer-events: none;
+    will-change: transform;
+  }
+
+  .dim-panel {
+    width: 1px;
+    height: 1px;
+    background: rgba(0, 0, 0, 0.44);
+    transform-origin: 0 0;
+  }
+
+  .rect-outline {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+    box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.72);
   }
 
   .dim-svg {
@@ -768,7 +799,7 @@ onMount(() => {
     border-radius: var(--radius-md);
     background: var(--acrylic-bg);
     border: 1px solid var(--acrylic-border);
-    backdrop-filter: blur(20px) saturate(1.2);
+
     box-shadow: var(--shadow-flyout);
     z-index: 5;
   }
@@ -814,7 +845,6 @@ onMount(() => {
   }
 
   .size-pill {
-    position: absolute;
     padding: 3px 8px;
     border-radius: var(--radius-sm);
     background: var(--acrylic-bg);

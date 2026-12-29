@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::i18n::tr;
 use image::RgbaImage;
 use tauri::AppHandle;
 use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -39,7 +40,7 @@ pub(crate) fn dispatch_with_origin(
             ActionKind::Translate => ocr_flow::run(&app, &captured, true),
         };
         if let Err(message) = result {
-            eprintln!("visual-search: {action:?}: {message}");
+            eprintln!("lassofind: {action:?}: {message}");
             crate::drawer::show_action_error(&app, &message, &captured);
         }
     });
@@ -47,9 +48,12 @@ pub(crate) fn dispatch_with_origin(
 
 fn copy_image(app: &AppHandle, image: &RgbaImage) -> Result<(), String> {
     let tauri_img = tauri::image::Image::new(image.as_raw(), image.width(), image.height());
-    app.clipboard()
-        .write_image(&tauri_img)
-        .map_err(|e| format!("Не удалось скопировать изображение в буфер обмена: {e}"))
+    app.clipboard().write_image(&tauri_img).map_err(|e| {
+        tr!(
+            "Could not copy the image to the clipboard: {e}",
+            "Не удалось скопировать изображение в буфер обмена: {e}"
+        )
+    })
 }
 
 use crate::{ocr_flow, search_flow};

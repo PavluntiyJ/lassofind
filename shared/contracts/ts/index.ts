@@ -40,5 +40,6 @@ export type * from "./TabStatus";
 export type * from "./ThemePreference";
 export type * from "./TranslateAction";
 export type * from "./TranslateProvider";
+export type * from "./UiLanguage";
 export type * from "./UrlSearch";
 export type * from "./WebviewProfile";

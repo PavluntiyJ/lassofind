@@ -20,7 +20,7 @@ pub(crate) fn init(app: &tauri::App) -> tauri::Result<()> {
             });
         })) {
             Ok(()) => active = Some(watcher),
-            Err(e) => eprintln!("visual-search: display watcher failed to start: {e}"),
+            Err(e) => eprintln!("lassofind: display watcher failed to start: {e}"),
         }
     }
     app.manage(DisplayWatcherState {

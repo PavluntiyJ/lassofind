@@ -119,7 +119,7 @@ pub enum HandoffError {
 }
 
 fn filename(image: &EncodedImage) -> String {
-    format!("visual-search.{}", image.extension)
+    format!("lassofind.{}", image.extension)
 }
 
 pub fn form_post_payload(

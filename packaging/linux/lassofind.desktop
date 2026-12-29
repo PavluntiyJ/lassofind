@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Name=Lassofind
+GenericName=Visual search and OCR
+GenericName[ru]=Визуальный поиск и распознавание текста
+Comment=Select anything on screen and search it with any engine
+Comment[ru]=Выделите что угодно на экране и найдите это в любом поисковике
+Exec=/usr/bin/{{exec}}
+Icon={{icon}}
+Terminal=false
+StartupNotify=false
+StartupWMClass={{exec}}
+Categories=Utility;Graphics;
+Keywords=search;ocr;screenshot;lens;translate;circle;
+Actions=capture;
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
+
+[Desktop Action capture]
+Name=Select an area
+Name[ru]=Выделить область
+Exec=/usr/bin/{{exec}} capture

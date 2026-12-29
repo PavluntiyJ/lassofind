@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { ActionButton } from "$contracts";
 import {
-  appendLassoPoint,
+  appendLassoPoints,
   boundingCssRect,
   buildSelection,
   computeBarPosition,
   computeHandlePosition,
   computeSizePillPosition,
+  dimPanels,
   exactViewport,
   isUsableSelection,
   matchOverlayShortcut,
@@ -20,14 +21,32 @@ import {
 } from "./selection";
 
 const SAMPLE_ACTIONS: ActionButton[] = [
-  { label: "Яндекс", action: { kind: "search", engineId: "yandex" }, shortcut: "1" },
+  { label: "Yandex", action: { kind: "search", engineId: "yandex" }, shortcut: "1" },
   { label: "Bing", action: { kind: "search", engineId: "bing" }, shortcut: "2" },
-  { label: "Копировать", action: { kind: "copy_image" }, shortcut: "C" },
+  { label: "Copy", action: { kind: "copy_image" }, shortcut: "C" },
   { label: "OCR", action: { kind: "ocr" }, shortcut: "T" },
-  { label: "Перевести", action: { kind: "translate" }, shortcut: "R" },
+  { label: "Translate", action: { kind: "translate" }, shortcut: "R" },
 ];
 
 describe("overlay selection math", () => {
+  it("dims each pixel outside the rectangle once, including at the screen edges", () => {
+    for (const rect of [
+      null,
+      { x: 2, y: 1, width: 5, height: 3 },
+      { x: 0, y: 0, width: 8, height: 6 },
+    ]) {
+      const panels = dimPanels(rect, 8, 6);
+      expect(panels).toHaveLength(4);
+      for (let y = 0; y < 6; y++) {
+        for (let x = 0; x < 8; x++) {
+          const inside = (r: (typeof panels)[number]) =>
+            x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+          expect(panels.filter(inside)).toHaveLength(rect && inside(rect) ? 0 : 1);
+        }
+      }
+    }
+  });
+
   it("normalizes reverse drag coordinates and checks minimum size", () => {
     const r = normalizeCssRect({ x: 300, y: 200 }, { x: 100, y: 80 });
     expect(r).toEqual({ x: 100, y: 80, width: 200, height: 120 });
@@ -126,10 +145,15 @@ describe("overlay selection math", () => {
   });
 
   it("simplifies dense lasso points and computes bounding rect", () => {
-    let pts = appendLassoPoint([], { x: 10, y: 10 });
-    pts = appendLassoPoint(pts, { x: 11, y: 11 }); // skipped (< 4 px)
-    pts = appendLassoPoint(pts, { x: 40, y: 10 });
-    pts = appendLassoPoint(pts, { x: 25, y: 50 });
+    const previous = appendLassoPoints([], [{ x: 10, y: 10 }]);
+    expect(appendLassoPoints(previous, [{ x: 11, y: 11 }])).toBe(previous);
+    const pts = appendLassoPoints(previous, [
+      { x: 11, y: 11 },
+      { x: 40, y: 10 },
+      { x: 41, y: 11 },
+      { x: 25, y: 50 },
+    ]);
+    expect(previous).toHaveLength(1);
     expect(pts).toHaveLength(3);
     expect(boundingCssRect(pts)).toEqual({ x: 10, y: 10, width: 30, height: 40 });
 

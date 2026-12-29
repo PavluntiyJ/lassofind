@@ -1,8 +1,12 @@
 //! Global shortcut: registration at start-up, rebinding, temporary pause
 //! during hotkey recording, and an Escape safety net while the overlay is active.
 
+#[cfg(target_os = "linux")]
+mod portal;
+
 use std::sync::Mutex;
 
+use crate::i18n::tr;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use vs_core::platform::{Accelerator, HotkeySupport};
@@ -61,9 +65,36 @@ struct HotkeyState {
 
 pub(crate) fn support(session: SessionKind) -> HotkeySupport {
     match session {
-        SessionKind::Wayland => HotkeySupport::ExternalOnly,
+        SessionKind::Wayland => HotkeySupport::Portal,
         _ => HotkeySupport::Native,
     }
+}
+
+pub(crate) fn current(app: &AppHandle) -> Option<String> {
+    app.try_state::<HotkeyState>()
+        .and_then(|s| s.inner.lock().ok().and_then(|g| g.current.clone()))
+}
+
+pub(crate) fn status(app: &AppHandle, session: SessionKind) -> HotkeySupport {
+    #[cfg(target_os = "linux")]
+    if session.is_wayland() && !portal::connected(app) && last_error(app).is_some() {
+        return HotkeySupport::ExternalOnly;
+    }
+    let _ = app;
+    support(session)
+}
+
+#[tauri::command]
+pub(crate) async fn hotkey_configure(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if app.state::<crate::AppState>().session.is_wayland() {
+        return portal::configure(&app).await;
+    }
+    let _ = app;
+    Err(tr!(
+        "The hotkey portal is not available",
+        "Портал горячих клавиш недоступен"
+    ))
 }
 
 pub(crate) fn last_error(app: &AppHandle) -> Option<String> {
@@ -82,6 +113,11 @@ fn set_error(app: &AppHandle, err: Option<String>) {
 pub(crate) fn init(app: &tauri::App) -> tauri::Result<()> {
     app.manage(HotkeyState::default());
     let hotkey = crate::settings_store::current(app.handle()).hotkey;
+    #[cfg(target_os = "linux")]
+    if app.state::<crate::AppState>().session.is_wayland() {
+        portal::init(app.handle(), hotkey);
+        return Ok(());
+    }
     match register(app.handle(), &hotkey) {
         Ok(normalized) => {
             if let Ok(mut g) = app.state::<HotkeyState>().inner.lock() {
@@ -89,7 +125,7 @@ pub(crate) fn init(app: &tauri::App) -> tauri::Result<()> {
             }
         }
         Err(e) => {
-            eprintln!("visual-search: {e}");
+            eprintln!("lassofind: {e}");
             set_error(app.handle(), Some(e));
         }
     }
@@ -101,7 +137,7 @@ pub(crate) fn register(app: &AppHandle, hotkey: &str) -> Result<String, String> 
     let session = app.state::<crate::AppState>().session;
     if support(session) != HotkeySupport::Native {
         return Err(format!(
-            "Global shortcuts are not available in this session; bind `visual-search {CAPTURE_ARG}` to a system shortcut instead."
+            "Global shortcuts are not available in this session; bind `lassofind {CAPTURE_ARG}` to a system shortcut instead."
         ));
     }
     let accel: Accelerator = hotkey.parse().map_err(|e| format!("{hotkey}: {e}"))?;

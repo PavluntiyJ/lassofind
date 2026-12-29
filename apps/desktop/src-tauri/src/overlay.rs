@@ -3,11 +3,22 @@
 //! all monitors in memory, arm each window (`overlay:arm` or `overlay_mounted`
 //! handshake), show a window only after its page called `overlay_ready`, and
 //! focus the monitor under the cursor.
+//!
+//! Wayland compositors with layer-shell use the native overlay in [`layer`]
+//! instead, and no webview is created for them.
+
+#[cfg(target_os = "linux")]
+mod layer;
+#[cfg(target_os = "linux")]
+mod wayland;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
 
+use crate::i18n::tr;
 use image::RgbaImage;
 use tauri::http::{Request, Response, StatusCode, header};
 use tauri::window::Color;
@@ -146,14 +157,10 @@ impl FrameStore {
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, "image/bmp")
                 .header(header::CACHE_CONTROL, "no-store")
-                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                 .body(body),
-            None => Response::builder()
-                .status(StatusCode::NOT_FOUND)
-                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                .body(Vec::new()),
+            None => return not_found(),
         };
-        builder.unwrap_or_else(|_| Response::new(Vec::new()))
+        builder.unwrap_or_else(|_| not_found())
     }
 }
 
@@ -238,6 +245,18 @@ struct OverlayState {
     inner: Mutex<OverlayInner>,
     reconcile_lock: Mutex<()>,
     frames: Arc<FrameStore>,
+    /// Set when the compositor supports the native overlay.
+    #[cfg(target_os = "linux")]
+    layer: Option<layer::LayerOverlay>,
+}
+
+#[cfg(target_os = "linux")]
+impl OverlayState {
+    fn layer_finished(&self, job: u64) {
+        if let Some(layer) = &self.layer {
+            layer.finished(job);
+        }
+    }
 }
 
 impl Default for OverlayState {
@@ -246,6 +265,8 @@ impl Default for OverlayState {
             inner: Mutex::new(OverlayInner::default()),
             reconcile_lock: Mutex::new(()),
             frames: Arc::new(FrameStore::default()),
+            #[cfg(target_os = "linux")]
+            layer: None,
         }
     }
 }
@@ -359,7 +380,7 @@ pub(crate) fn build_action_buttons(
     }
 
     buttons.push(ActionButton {
-        label: "Копировать".into(),
+        label: tr!("Copy", "Копировать"),
         action: ActionKind::CopyImage,
         shortcut: Some("C".into()),
     });
@@ -369,7 +390,7 @@ pub(crate) fn build_action_buttons(
         shortcut: Some("T".into()),
     });
     buttons.push(ActionButton {
-        label: "Перевести".into(),
+        label: tr!("Translate", "Перевести"),
         action: ActionKind::Translate,
         shortcut: Some("R".into()),
     });
@@ -377,6 +398,18 @@ pub(crate) fn build_action_buttons(
 }
 
 pub(crate) fn init(app: &tauri::App) -> tauri::Result<()> {
+    #[cfg(target_os = "linux")]
+    if app.state::<crate::AppState>().session.is_wayland()
+        // Escape hatch for a compositor with a broken layer-shell.
+        && std::env::var_os("LASSOFIND_WEBVIEW_OVERLAY").is_none()
+        && layer::supported()
+    {
+        app.manage(OverlayState {
+            layer: Some(layer::LayerOverlay::spawn(app.handle().clone())),
+            ..Default::default()
+        });
+        return Ok(());
+    }
     app.manage(OverlayState::default());
     let handle = app.handle().clone();
     // Pre-warm hidden overlay windows once the event loop is running so
@@ -387,28 +420,45 @@ pub(crate) fn init(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+fn not_found() -> Response<Vec<u8>> {
+    let mut response = Response::new(Vec::new());
+    *response.status_mut() = StatusCode::NOT_FOUND;
+    response
+}
+
+/// The scheme exists in every webview, including the search engine tabs, so a
+/// remote page can request it too. Only the overlay may see the whole screen.
+fn may_read_frames(webview_label: &str) -> bool {
+    webview_label.starts_with("overlay-")
+}
+
 pub(crate) fn frame_protocol(
     ctx: UriSchemeContext<'_, tauri::Wry>,
     request: Request<Vec<u8>>,
     responder: UriSchemeResponder,
 ) {
-    let response = if let Some(state) = ctx.app_handle().try_state::<OverlayState>() {
-        state.frames.respond(&request)
-    } else {
-        Response::builder()
-            .status(StatusCode::NOT_FOUND)
-            .body(Vec::new())
-            .unwrap_or_else(|_| Response::new(Vec::new()))
+    let response = match ctx.app_handle().try_state::<OverlayState>() {
+        Some(state) if may_read_frames(ctx.webview_label()) => state.frames.respond(&request),
+        _ => not_found(),
     };
     responder.respond(response);
 }
 
 fn place(window: &WebviewWindow, rect: &PhysicalRect) {
+    #[cfg(target_os = "linux")]
+    if window.state::<crate::AppState>().session.is_wayland() {
+        wayland::fullscreen(window, *rect);
+        return;
+    }
     let _ = window.set_position(PhysicalPosition::new(rect.x, rect.y));
     let _ = window.set_size(PhysicalSize::new(rect.width, rect.height));
 }
 
 fn rect_matches(window: &WebviewWindow, rect: &PhysicalRect) -> bool {
+    // A hidden Wayland toplevel has no compositor-assigned geometry yet.
+    if window.state::<crate::AppState>().session.is_wayland() {
+        return true;
+    }
     let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
         return false;
     };
@@ -420,10 +470,11 @@ fn create_overlay_window(
     label: &str,
     bounds: &PhysicalRect,
 ) -> tauri::Result<WebviewWindow> {
+    let wayland = app.state::<crate::AppState>().session.is_wayland();
     let w = WebviewWindowBuilder::new(app, label, WebviewUrl::App("overlay.html".into()))
-        .title("Visual Search Overlay")
+        .title("Lassofind Overlay")
         .decorations(false)
-        .resizable(false)
+        .resizable(wayland)
         .maximizable(false)
         .minimizable(false)
         .shadow(false)
@@ -435,6 +486,8 @@ fn create_overlay_window(
         .transparent(true)
         .background_color(Color(0, 0, 0, 0))
         .build()?;
+    #[cfg(target_os = "linux")]
+    wayland::prefer_native_refresh(&w);
     place(&w, bounds);
     Ok(w)
 }
@@ -455,7 +508,7 @@ fn apply_ops(app: &AppHandle, pool: &mut PoolPlan, ops: Vec<PoolOp>, destroyed: 
             }
             PoolOp::Create { label, monitor } => {
                 if let Err(e) = create_overlay_window(app, &label, &monitor.bounds) {
-                    eprintln!("visual-search: create overlay {label}: {e}");
+                    eprintln!("lassofind: create overlay {label}: {e}");
                     pool.forget(&monitor.id);
                 }
             }
@@ -554,6 +607,13 @@ fn reconcile_layout(app: &AppHandle, layout: &DisplayLayout) {
 
 /// Brings the window pool in line with the current display layout.
 pub(crate) fn reconcile(app: &AppHandle) {
+    #[cfg(target_os = "linux")]
+    if app
+        .try_state::<OverlayState>()
+        .is_none_or(|state| state.layer.is_some())
+    {
+        return;
+    }
     let Ok(layout) = vs_platform::default_capturer().layout() else {
         return;
     };
@@ -562,6 +622,13 @@ pub(crate) fn reconcile(app: &AppHandle) {
 
 /// Cancels any active capture session (called from global Escape fallback).
 pub(crate) fn cancel_active(app: &AppHandle) {
+    #[cfg(target_os = "linux")]
+    if let Some(state) = app.try_state::<OverlayState>()
+        && let Some(layer) = &state.layer
+    {
+        layer.cancel();
+        return;
+    }
     if let Some(state) = app.try_state::<OverlayState>()
         && let Ok(mut inner) = state.inner.lock()
         && let Some(labels) = inner.cancel_if_active(0)
@@ -571,11 +638,125 @@ pub(crate) fn cancel_active(app: &AppHandle) {
     }
 }
 
-/// Starts a capture session (hotkey, tray, CLI).
-pub(crate) fn start_capture(app: &AppHandle) {
+/// Prints how long each step of a capture took when `LASSOFIND_TIMINGS` is set.
+#[cfg(target_os = "linux")]
+fn trace_stage(start: Instant, stage: &str) {
+    if std::env::var_os("LASSOFIND_TIMINGS").is_some() {
+        eprintln!(
+            "lassofind: {stage} {:.1} ms",
+            start.elapsed().as_secs_f64() * 1000.
+        );
+    }
+}
+
+type PreparedFrames = Vec<(String, Vec<u8>, MonitorFrame)>;
+
+/// Hands every overlay window its frozen bitmap. Returns the new epoch.
+fn arm_windows(
+    app: &AppHandle,
+    layout: &DisplayLayout,
+    cursor: Option<PhysicalPoint>,
+    prepared: PreparedFrames,
+) -> Option<u64> {
+    let state = app.try_state::<OverlayState>()?;
+    let settings = crate::settings_store::current(app);
+    let actions = build_action_buttons(&settings, &app.state::<crate::AppState>().registry);
+    let mut immediate = Vec::new();
+    let mut inner = state.inner.lock().ok()?;
+    inner.capturing = false;
+    if !layout
+        .monitors
+        .iter()
+        .any(|m| inner.pool.entries.contains_key(&m.id))
+    {
+        drop(inner);
+        crate::drawer::show_error(
+            app,
+            &tr!(
+                "Could not prepare the selection windows",
+                "Не удалось подготовить окна выделения для мониторов"
+            ),
+        );
+        return None;
+    }
+    inner.reset_session();
+    inner.epoch += 1;
+    inner.active = true;
+    inner.focus_label = resolve_focus_label(&inner.pool.entries, layout, cursor);
+    state.frames.clear();
+    let epoch = inner.epoch;
+    for (key, bmp, frame) in prepared {
+        state.frames.put(&key, epoch, bmp);
+        if let Some(entry) = inner.pool.entries.get(&frame.monitor.id) {
+            let label = entry.label.clone();
+            let arm = OverlayArm {
+                epoch,
+                monitor: frame.monitor.clone(),
+                frame_url: frame_url(&key, epoch),
+                actions: actions.clone(),
+            };
+            inner.armed_labels.insert(label.clone());
+            if inner.mounted.contains(&label) {
+                immediate.push((label, arm));
+            } else {
+                inner.pending_arms.insert(label, arm);
+            }
+        }
+        inner.raw_frames.insert(frame.monitor.id.clone(), frame);
+    }
+    drop(inner);
+    crate::hotkey::arm_escape(app);
+    for (label, arm) in immediate {
+        let _ = app.emit_to(&label, "overlay:arm", &arm);
+    }
+    Some(epoch)
+}
+
+/// Continues with what the user selected in the native overlay.
+#[cfg(target_os = "linux")]
+fn dispatch_native(app: &AppHandle, action: ActionKind, image: RgbaImage, monitor: MonitorInfo) {
     let Some(state) = app.try_state::<OverlayState>() else {
         return;
     };
+    let id = {
+        let Ok(mut inner) = state.inner.lock() else {
+            return;
+        };
+        inner.epoch += 1;
+        inner.epoch
+    };
+    let captured = crate::actions::Captured {
+        id,
+        image: Arc::new(image),
+        monitor,
+    };
+    crate::actions::dispatch(app, action, captured);
+}
+
+/// Whether the capture itself can leave this app's windows out of the picture,
+/// so there is no need to wait until they have disappeared from the screen.
+pub(crate) fn hides_own_windows(app: &AppHandle) -> bool {
+    #[cfg(target_os = "linux")]
+    if vs_platform::capture::kde::enabled() {
+        return app
+            .try_state::<OverlayState>()
+            .is_some_and(|state| state.layer.is_some());
+    }
+    let _ = app;
+    false
+}
+
+/// Starts a capture session (hotkey, tray, CLI, settings window).
+pub(crate) fn start_capture(app: &AppHandle, hide_own_windows: bool) {
+    let Some(state) = app.try_state::<OverlayState>() else {
+        return;
+    };
+    #[cfg(target_os = "linux")]
+    if let Some(layer) = &state.layer {
+        layer.toggle(hide_own_windows);
+        return;
+    }
+    let _ = hide_own_windows;
     {
         let Ok(mut inner) = state.inner.lock() else {
             return;
@@ -593,31 +774,37 @@ pub(crate) fn start_capture(app: &AppHandle) {
 
     let app = app.clone();
     std::thread::spawn(move || {
-        let cursor = app.cursor_position().ok().map(|p| PhysicalPoint {
-            x: p.x.round() as i32,
-            y: p.y.round() as i32,
-        });
+        let wayland = app.state::<crate::AppState>().session.is_wayland();
+        let cursor = (!wayland)
+            .then(|| app.cursor_position().ok())
+            .flatten()
+            .map(|p| PhysicalPoint {
+                x: p.x.round() as i32,
+                y: p.y.round() as i32,
+            });
 
-        let capturer = vs_platform::default_capturer();
-        let captured = capturer.capture_all();
+        let captured = vs_platform::default_capturer().capture_all();
         let Some(state) = app.try_state::<OverlayState>() else {
             return;
         };
 
         let frames = match captured {
             Ok(frames) if !frames.is_empty() => frames,
-            Ok(_) => {
+            failure => {
                 if let Ok(mut inner) = state.inner.lock() {
                     inner.capturing = false;
                 }
-                crate::drawer::show_error(&app, "Не найден ни один монитор для захвата");
-                return;
-            }
-            Err(e) => {
-                if let Ok(mut inner) = state.inner.lock() {
-                    inner.capturing = false;
-                }
-                crate::drawer::show_error(&app, &format!("Не удалось захватить экран: {e}"));
+                let message = match failure {
+                    Err(e) => tr!(
+                        "Could not capture the screen: {e}",
+                        "Не удалось захватить экран: {e}"
+                    ),
+                    Ok(_) => tr!(
+                        "No monitor found to capture",
+                        "Не найден ни один монитор для захвата"
+                    ),
+                };
+                crate::drawer::show_error(&app, &message);
                 return;
             }
         };
@@ -628,7 +815,7 @@ pub(crate) fn start_capture(app: &AppHandle) {
         reconcile_layout(&app, &layout);
 
         // Pre-encode BMPs outside the inner mutex so lock hold time stays sub-millisecond.
-        // One thread per monitor: the user waits for this before the overlay shows.
+        // One thread per monitor so the frozen bitmaps arrive together.
         let bmps: Vec<Vec<u8>> = std::thread::scope(|s| {
             let jobs: Vec<_> = frames
                 .iter()
@@ -639,79 +826,13 @@ pub(crate) fn start_capture(app: &AppHandle) {
                 .map(|(job, frame)| job.join().unwrap_or_else(|_| encode_bmp(&frame.image)))
                 .collect()
         });
-        let prepared: Vec<(String, Vec<u8>, MonitorFrame)> = frames
+        let prepared: PreparedFrames = frames
             .into_iter()
             .zip(bmps)
             .map(|(frame, bmp)| (monitor_key(&frame.monitor.id.0), bmp, frame))
             .collect();
 
-        let settings = crate::settings_store::current(&app);
-        let actions = build_action_buttons(&settings, &app.state::<crate::AppState>().registry);
-
-        let mut immediate_arms: Vec<(String, OverlayArm)> = Vec::new();
-        let armed_epoch: Option<u64>;
-        {
-            let Ok(mut inner) = state.inner.lock() else {
-                return;
-            };
-            inner.capturing = false;
-            let focus_label = resolve_focus_label(&inner.pool.entries, &layout, cursor);
-
-            let mut matched = 0usize;
-            for (_, _, frame) in &prepared {
-                if inner.pool.entries.contains_key(&frame.monitor.id) {
-                    matched += 1;
-                }
-            }
-            if matched == 0 {
-                let _ = inner.reset_session();
-                state.frames.clear();
-                drop(inner);
-                crate::drawer::show_error(
-                    &app,
-                    "Не удалось подготовить окна выделения для мониторов",
-                );
-                return;
-            }
-
-            inner.epoch += 1;
-            let epoch = inner.epoch;
-            armed_epoch = Some(epoch);
-            inner.active = true;
-            inner.raw_frames.clear();
-            inner.pending_arms.clear();
-            inner.shown.clear();
-            inner.armed_labels.clear();
-            inner.focus_label = focus_label;
-            state.frames.clear();
-
-            for (key, bmp, frame) in prepared {
-                state.frames.put(&key, epoch, bmp);
-                if let Some(entry) = inner.pool.entries.get(&frame.monitor.id) {
-                    let label = entry.label.clone();
-                    let arm = OverlayArm {
-                        epoch,
-                        monitor: frame.monitor.clone(),
-                        frame_url: frame_url(&key, epoch),
-                        actions: actions.clone(),
-                    };
-                    inner.armed_labels.insert(label.clone());
-                    if inner.mounted.contains(&label) {
-                        immediate_arms.push((label, arm));
-                    } else {
-                        inner.pending_arms.insert(label, arm);
-                    }
-                }
-                inner.raw_frames.insert(frame.monitor.id.clone(), frame);
-            }
-        }
-
-        crate::hotkey::arm_escape(&app);
-        for (label, arm) in immediate_arms {
-            let _ = app.emit_to(&label, "overlay:arm", &arm);
-        }
-
-        if let Some(epoch) = armed_epoch {
+        if let Some(epoch) = arm_windows(&app, &layout, cursor, prepared) {
             let watchdog_app = app.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(ARM_WATCHDOG_TIMEOUT);
@@ -724,7 +845,7 @@ pub(crate) fn start_capture(app: &AppHandle) {
                     .is_ok_and(|inner| inner.watchdog_timed_out(epoch));
                 if timed_out {
                     eprintln!(
-                        "visual-search: overlay arm timed out for epoch {epoch}, resetting state"
+                        "lassofind: overlay arm timed out for epoch {epoch}, resetting state"
                     );
                     hide_all_and_clear(&watchdog_app, &state);
                 }
@@ -760,29 +881,42 @@ pub(crate) fn overlay_ready(app: AppHandle, epoch: u64, label: String) {
     if let ReadyOutcome::ShowAndFocus(target_label) = outcome
         && let Some(target_win) = app.get_webview_window(&target_label)
     {
-        let _ = target_win.set_focus();
+        focus_overlay(&target_win);
     }
 }
 
+fn focus_overlay(window: &WebviewWindow) {
+    let _ = window.set_focus();
+    #[cfg(target_os = "linux")]
+    let _ = window.with_webview(|webview| {
+        use gtk::prelude::WidgetExt;
+        webview.inner().grab_focus();
+    });
+}
+
 #[tauri::command]
-pub(crate) fn overlay_active_selection(app: AppHandle, epoch: u64, source_label: String) {
+pub(crate) fn overlay_active_selection(app: AppHandle, window: WebviewWindow, epoch: u64) {
+    let source_label = window.label();
     let Some(state) = app.try_state::<OverlayState>() else {
         return;
     };
     let others: Vec<String> = {
-        let Ok(inner) = state.inner.lock() else {
+        let Ok(mut inner) = state.inner.lock() else {
             return;
         };
-        if !inner.active || inner.epoch != epoch {
+        if !inner.active || inner.epoch != epoch || !inner.armed_labels.contains(source_label) {
             return;
         }
+        // A slower output may still report ready after the first click.
+        inner.focus_label = Some(source_label.to_owned());
         inner
             .armed_labels
             .iter()
-            .filter(|label| *label != &source_label)
+            .filter(|label| label.as_str() != source_label)
             .cloned()
             .collect()
     };
+    focus_overlay(&window);
     for label in others {
         let _ = app.emit_to(&label, "overlay:clear-selection", ());
     }
@@ -811,11 +945,19 @@ pub(crate) fn overlay_submit(app: AppHandle, submit: OverlaySubmit) -> Result<()
                     let _ = w.hide();
                 }
             }
-            return Err("Кадр монитора уже освобождён".into());
+            return Err(tr!(
+                "The captured frame is already gone",
+                "Кадр монитора уже освобождён"
+            ));
         };
 
-        let cropped = crop_selection(&frame.image, &submit.selection, LASSO_FILL_OPAQUE)
-            .map_err(|e| format!("Выделенная область слишком мала: {e}"))?;
+        let cropped =
+            crop_selection(&frame.image, &submit.selection, LASSO_FILL_OPAQUE).map_err(|e| {
+                tr!(
+                    "The selected area is too small: {e}",
+                    "Выделенная область слишком мала: {e}"
+                )
+            })?;
         let monitor = frame.monitor.clone();
         let labels = inner.reset_session();
         (cropped, monitor, labels)
@@ -923,6 +1065,20 @@ mod tests {
     }
 
     #[test]
+    fn only_overlay_webviews_may_read_frames() {
+        assert!(may_read_frames("overlay-DISPLAY1-1"));
+        for label in [
+            "main",
+            "drawer-ui",
+            "drawer-tab-yandex",
+            "tab-overlay-1",
+            "",
+        ] {
+            assert!(!may_read_frames(label), "{label}");
+        }
+    }
+
+    #[test]
     fn frame_store_serves_each_epoch_once() {
         let store = FrameStore::default();
         store.put("DISPLAY1", 7, vec![1, 2, 3]);
@@ -955,7 +1111,7 @@ mod tests {
         assert_eq!(buttons.len(), 5);
         assert_eq!(buttons[0].label, "Bing");
         assert_eq!(buttons[0].shortcut.as_deref(), Some("1"));
-        assert_eq!(buttons[1].label, "Яндекс");
+        assert_eq!(buttons[1].label, "Yandex");
         assert_eq!(buttons[1].shortcut.as_deref(), Some("2"));
         assert_eq!(buttons[2].action, ActionKind::CopyImage);
         assert_eq!(buttons[2].shortcut.as_deref(), Some("C"));

@@ -1,3 +1,5 @@
+import { tr } from "./i18n.svelte";
+
 export interface KeyLikeEvent {
   code: string;
   key: string;
@@ -177,7 +179,7 @@ export function formatLiveModifiers(e: KeyLikeEvent): string {
   if (e.altKey) parts.push("Alt");
   if (e.shiftKey) parts.push("Shift");
   if (e.metaKey) parts.push("Super");
-  return parts.length > 0 ? `${parts.join(" + ")} + …` : "Нажмите клавиши…";
+  return parts.length > 0 ? `${parts.join(" + ")} + …` : tr("Press the keys…", "Нажмите клавиши…");
 }
 
 export function formatHotkeyEvent(e: KeyLikeEvent): HotkeyParseResult {
@@ -190,7 +192,10 @@ export function formatHotkeyEvent(e: KeyLikeEvent): HotkeyParseResult {
   if (!key) {
     return {
       kind: "invalid",
-      reason: "Используйте буквы, цифры, F1–F24, Space, PrintScreen или навигационные клавиши",
+      reason: tr(
+        "Use letters, digits, F1–F24, Space, PrintScreen or navigation keys",
+        "Используйте буквы, цифры, F1–F24, Space, PrintScreen или навигационные клавиши",
+      ),
     };
   }
 
@@ -199,7 +204,10 @@ export function formatHotkeyEvent(e: KeyLikeEvent): HotkeyParseResult {
   if (!e.ctrlKey && !e.altKey && !e.metaKey && !isFunction && !isPrint) {
     return {
       kind: "invalid",
-      reason: "Добавьте Ctrl, Alt или Win (иначе клавиша будет мешать вводу текста)",
+      reason: tr(
+        "Add Ctrl, Alt or Win, or the key will get in the way of typing",
+        "Добавьте Ctrl, Alt или Win (иначе клавиша будет мешать вводу текста)",
+      ),
     };
   }
 

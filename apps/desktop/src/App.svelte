@@ -7,11 +7,13 @@ import type {
   Settings,
   ThemePreference,
   TranslateProvider,
+  UiLanguage,
   WebviewProfile,
 } from "$contracts";
 import { type AppStatus, api } from "./lib/api";
 import { orderEngines } from "./lib/engines";
 import { formatHotkeyEvent, formatLiveModifiers, isEscapeKey } from "./lib/hotkey";
+import { tr } from "./lib/i18n.svelte";
 import {
   analyzeOcrLanguages,
   parseLanguageList,
@@ -21,18 +23,18 @@ import {
 import { cloneSettings, createPersistQueue } from "./lib/settings-queue";
 import { applyTheme } from "./lib/theme";
 
-const COMMON_TARGET_LANGS = [
-  { code: "ru", label: "Русский (ru)" },
-  { code: "en", label: "Английский (en)" },
-  { code: "de", label: "Немецкий (de)" },
-  { code: "fr", label: "Французский (fr)" },
-  { code: "es", label: "Испанский (es)" },
-  { code: "ja", label: "Японский (ja)" },
-  { code: "zh", label: "Китайский (zh)" },
-  { code: "ko", label: "Корейский (ko)" },
-  { code: "uk", label: "Украинский (uk)" },
-  { code: "tr", label: "Турецкий (tr)" },
-];
+const targetLangs = $derived([
+  { code: "ru", label: tr("Russian (ru)", "Русский (ru)") },
+  { code: "en", label: tr("English (en)", "Английский (en)") },
+  { code: "de", label: tr("German (de)", "Немецкий (de)") },
+  { code: "fr", label: tr("French (fr)", "Французский (fr)") },
+  { code: "es", label: tr("Spanish (es)", "Испанский (es)") },
+  { code: "ja", label: tr("Japanese (ja)", "Японский (ja)") },
+  { code: "zh", label: tr("Chinese (zh)", "Китайский (zh)") },
+  { code: "ko", label: tr("Korean (ko)", "Корейский (ko)") },
+  { code: "uk", label: tr("Ukrainian (uk)", "Украинский (uk)") },
+  { code: "tr", label: tr("Turkish (tr)", "Турецкий (tr)") },
+]);
 
 let status = $state<AppStatus | null>(null);
 let engines = $state<EngineSpec[]>([]);
@@ -95,6 +97,7 @@ async function load() {
 
 onMount(() => {
   let disposed = false;
+  let unlistenHotkey: (() => void) | undefined;
   let unlistenSettings: (() => void) | undefined;
   const onFocus = () => void refreshStatus();
   window.addEventListener("focus", onFocus);
@@ -110,6 +113,12 @@ onMount(() => {
       return;
     }
     unlistenSettings = u;
+    const stop = await listen("hotkey:changed", () => void refreshStatus());
+    if (disposed) {
+      stop();
+      return;
+    }
+    unlistenHotkey = stop;
     await load();
   })();
 
@@ -117,6 +126,7 @@ onMount(() => {
     disposed = true;
     window.removeEventListener("focus", onFocus);
     unlistenSettings?.();
+    unlistenHotkey?.();
     if (capturingHotkey) {
       void api.hotkeyResume();
     }
@@ -154,9 +164,11 @@ function persist(mutate: (next: Settings) => void) {
       try {
         const saved = await api.setSettings(candidate);
         hydrateFromSettings(saved);
-        status = await api.status().catch(() => status);
+        if (status?.hotkey === "native" && saved.hotkey !== status.activeHotkey) {
+          status = await api.status().catch(() => status);
+        }
         syncTheme(saved, status);
-        showSaveToast("Сохранено");
+        showSaveToast(tr("Saved", "Сохранено"));
       } finally {
         saving = false;
       }
@@ -200,12 +212,23 @@ function isDrawerOnlyEngine(spec: EngineSpec): boolean {
 
 function describeEngine(spec: EngineSpec): string {
   if (isDrawerOnlyEngine(spec)) {
-    return "Только встроенная панель";
+    return tr("Results panel only", "Только встроенная панель");
   }
   if (spec.strategies.some((s) => s.type === "native_post")) {
-    return "Прямая отправка · панель и браузер";
+    return tr("Direct upload · panel and browser", "Прямая отправка · панель и браузер");
   }
-  return "Веб-передача · панель и браузер";
+  return tr("Web upload · panel and browser", "Веб-передача · панель и браузер");
+}
+
+/** What was set to the old interface language follows the new one. */
+function changeLanguage(next: UiLanguage) {
+  void persist((s) => {
+    if (s.translateTarget === s.language) s.translateTarget = next;
+    if (!s.ocrLanguages.some((tag) => primarySubtag(tag) === next)) {
+      s.ocrLanguages = [next, ...s.ocrLanguages];
+    }
+    s.language = next;
+  });
 }
 
 function toggleEngine(id: string) {
@@ -247,7 +270,7 @@ async function startHotkeyCapture() {
     return;
   }
   hotkeyHint = null;
-  hotkeyPreview = "Нажмите клавиши…";
+  hotkeyPreview = tr("Press the keys…", "Нажмите клавиши…");
   capturingHotkey = true;
   await api.hotkeyPause();
   await tick();
@@ -293,7 +316,7 @@ function onHotkeyKeydown(e: KeyboardEvent) {
   hotkeyDraft = parsed.combo;
   void persist((s) => {
     s.hotkey = parsed.combo;
-  });
+  }).finally(() => api.hotkeyResume());
 }
 
 function onHotkeyKeyup(e: KeyboardEvent) {
@@ -314,7 +337,10 @@ function commitOcrLanguages() {
   if (!settings) return;
   const parsed = parseLanguageList(ocrLanguagesText);
   if (parsed.length === 0) {
-    ocrNotice = "Укажите хотя бы один код языка (например: ru, en).";
+    ocrNotice = tr(
+      "Enter at least one language code, for example: en, ru.",
+      "Укажите хотя бы один код языка (например: ru, en).",
+    );
     ocrLanguagesText = settings.ocrLanguages.join(", ");
     return;
   }
@@ -332,7 +358,9 @@ async function refreshOcrLanguages() {
     if (status) {
       status = { ...status, ocrLanguages: langs };
     }
-    showSaveToast(`Найдено языков OCR: ${langs.length}`);
+    showSaveToast(
+      tr(`OCR languages found: ${langs.length}`, `Найдено языков OCR: ${langs.length}`),
+    );
   } catch (e) {
     error = String(e);
   } finally {
@@ -356,7 +384,7 @@ async function copyInstallCmd() {
 
 async function copyWaylandCmd() {
   try {
-    await api.copyText("visual-search capture");
+    await api.copyText("lassofind capture");
     copiedWayland = true;
     if (waylandTimer) clearTimeout(waylandTimer);
     waylandTimer = setTimeout(() => {
@@ -397,7 +425,7 @@ function isRequestedTag(tag: string): boolean {
         </svg>
       </div>
       <div>
-        <h1 class="type-subtitle">Visual Search</h1>
+        <h1 class="type-subtitle">Lassofind</h1>
         {#if status}
           <p class="type-caption">
             v{status.version} · {status.session}{#if status.supportsMica} · Mica{/if}
@@ -418,9 +446,9 @@ function isRequestedTag(tag: string): boolean {
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
           <rect x="2.5" y="2.5" width="11" height="11" rx="2" stroke-dasharray="3 2" />
         </svg>
-        <span>Выделить область</span>
-        {#if settings}
-          <kbd class="kbd-badge">{settings.hotkey}</kbd>
+        <span>{tr("Select an area", "Выделить область")}</span>
+        {#if status?.activeHotkey}
+          <kbd class="kbd-badge">{status.activeHotkey}</kbd>
         {/if}
       </button>
     </div>
@@ -431,7 +459,7 @@ function isRequestedTag(tag: string): boolean {
     {#if error}
       <div class="fluent-infobar" data-severity="error" role="alert">
         <span>{error}</span>
-        <button class="fluent-icon-btn" type="button" aria-label="Скрыть ошибку" onclick={() => (error = null)}>
+        <button class="fluent-icon-btn" type="button" aria-label={tr("Hide the error", "Скрыть ошибку")} onclick={() => (error = null)}>
           <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" stroke-linecap="round" /></svg>
         </button>
       </div>
@@ -440,17 +468,17 @@ function isRequestedTag(tag: string): boolean {
     {#if loading && !settings}
       <div class="loading-box">
         <div class="fluent-progress"><div class="fluent-progress-bar"></div></div>
-        <p class="type-caption">Загрузка параметров…</p>
+        <p class="type-caption">{tr("Loading settings…", "Загрузка параметров…")}</p>
       </div>
     {:else if !settings}
       <div class="fluent-infobar" data-severity="warning">
-        <span>Не удалось загрузить настройки приложения.</span>
-        <button class="fluent-btn" type="button" onclick={() => void load()}>Повторить</button>
+        <span>{tr("Could not load the settings.", "Не удалось загрузить настройки приложения.")}</span>
+        <button class="fluent-btn" type="button" onclick={() => void load()}>{tr("Retry", "Повторить")}</button>
       </div>
     {:else}
       <!-- Section 1: Capture & Appearance -->
       <section class="group">
-        <h2 class="type-section group-title">Захват и оформление</h2>
+        <h2 class="type-section group-title">{tr("Capture and appearance", "Захват и оформление")}</h2>
 
         <div class="settings-card">
           <div class="settings-card-main">
@@ -459,12 +487,16 @@ function isRequestedTag(tag: string): boolean {
               <path d="M5.5 8.5h2M9 8.5h2M12.5 8.5h2M6 12h8" stroke-linecap="round" />
             </svg>
             <div class="settings-card-text">
-              <label class="type-body-strong" for="hotkey-input">Горячая клавиша</label>
+              <label class="type-body-strong" for="hotkey-input">{tr("Hotkey", "Горячая клавиша")}</label>
               <span class="type-caption">
-                {#if capturingHotkey}
-                  {hotkeyPreview ?? "Нажмите клавиши…"} (Esc — отмена)
+                {#if status?.hotkey === "portal"}
+                  {tr("The system manages this shortcut", "Сочетанием управляет система")}
+                {:else if status?.hotkey === "external_only"}
+                  {tr("Assign the command in the system settings", "Назначьте команду в настройках системы")}
+                {:else if capturingHotkey}
+                  {hotkeyPreview ?? tr("Press the keys…", "Нажмите клавиши…")} {tr("(Esc to cancel)", "(Esc — отмена)")}
                 {:else}
-                  Вызов оверлея выделения из любого приложения
+                  {tr("Starts a selection from any app", "Вызов оверлея выделения из любого приложения")}
                 {/if}
               </span>
               {#if hotkeyHint}
@@ -473,39 +505,59 @@ function isRequestedTag(tag: string): boolean {
             </div>
           </div>
           <div class="settings-card-control">
-            <input
-              bind:this={hotkeyInputEl}
-              id="hotkey-input"
-              class="fluent-input hotkey-input"
-              value={capturingHotkey ? (hotkeyPreview ?? "Нажмите клавиши…") : hotkeyDraft}
-              readonly={capturingHotkey}
-              oninput={(e) => {
-                if (!capturingHotkey) hotkeyDraft = (e.currentTarget as HTMLInputElement).value;
-              }}
-              onkeydown={onHotkeyKeydown}
-              onkeyup={onHotkeyKeyup}
-              onblur={() => {
-                if (capturingHotkey) void cancelHotkeyCapture();
-                else commitHotkeyDraft();
-              }}
-            />
-            <button
-              class={capturingHotkey ? "fluent-btn-accent" : "fluent-btn"}
-              type="button"
-              onmousedown={(e) => e.preventDefault()}
-              onclick={() => void startHotkeyCapture()}
-            >
-              {capturingHotkey ? "Отмена" : "Записать"}
-            </button>
-            {#if !capturingHotkey && hotkeyDraft.trim() !== settings.hotkey}
+            {#if status?.hotkey !== "native"}
+              <input
+                id="hotkey-input"
+                class="fluent-input hotkey-input"
+                readonly
+                value={status?.activeHotkey ?? (status?.hotkeyError ? tr("Not assigned", "Не назначено") : tr("Waiting…", "Ожидание…"))}
+              />
+              {#if status?.hotkey === "portal"}
+                <button
+                  class="fluent-btn"
+                  type="button"
+                  disabled={!status.activeHotkey && !status.hotkeyError}
+                  onclick={() => {
+                    error = null;
+                    void api.hotkeyConfigure().catch((e) => { error = String(e); });
+                  }}
+                >{tr("Configure", "Настроить")}</button>
+              {/if}
+            {:else}
+              <input
+                bind:this={hotkeyInputEl}
+                id="hotkey-input"
+                class="fluent-input hotkey-input"
+                value={capturingHotkey ? (hotkeyPreview ?? tr("Press the keys…", "Нажмите клавиши…")) : hotkeyDraft}
+                readonly={capturingHotkey}
+                oninput={(e) => {
+                  if (!capturingHotkey) hotkeyDraft = (e.currentTarget as HTMLInputElement).value;
+                }}
+                onkeydown={onHotkeyKeydown}
+                onkeyup={onHotkeyKeyup}
+                onblur={() => {
+                  if (capturingHotkey) void cancelHotkeyCapture();
+                  else commitHotkeyDraft();
+                }}
+              />
               <button
-                class="fluent-btn"
+                class={capturingHotkey ? "fluent-btn-accent" : "fluent-btn"}
                 type="button"
-                disabled={saving}
-                onclick={commitHotkeyDraft}
+                onmousedown={(e) => e.preventDefault()}
+                onclick={() => void startHotkeyCapture()}
               >
-                Применить
+                {capturingHotkey ? tr("Cancel", "Отмена") : tr("Record", "Записать")}
               </button>
+              {#if !capturingHotkey && hotkeyDraft.trim() !== settings.hotkey}
+                <button
+                  class="fluent-btn"
+                  type="button"
+                  disabled={saving}
+                  onclick={commitHotkeyDraft}
+                >
+                  {tr("Apply", "Применить")}
+                </button>
+              {/if}
             {/if}
           </div>
         </div>
@@ -513,11 +565,12 @@ function isRequestedTag(tag: string): boolean {
         {#if status?.hotkey === "external_only"}
           <div class="fluent-infobar" data-severity="info">
             <div>
-              В Wayland глобальные хоткеи назначаются в настройках системы — привяжите команду
-              <code>visual-search capture</code>.
+              {status.hotkeyError ?? tr("The hotkey portal is not available.", "Портал горячих клавиш недоступен.")}
+              {tr("In the system settings, bind a shortcut to the command", "В настройках системы привяжите команду")}
+              <code>lassofind capture</code>.
             </div>
             <button class="fluent-btn" type="button" onclick={() => void copyWaylandCmd()}>
-              {copiedWayland ? "Скопировано" : "Копировать"}
+              {copiedWayland ? tr("Copied", "Скопировано") : tr("Copy", "Копировать")}
             </button>
           </div>
         {:else if status?.hotkeyError}
@@ -529,13 +582,41 @@ function isRequestedTag(tag: string): boolean {
         <div class="settings-card">
           <div class="settings-card-main">
             <svg class="settings-card-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <circle cx="10" cy="10" r="6.8" />
+              <path d="M3.2 10h13.6M10 3.2c2.2 2 3.2 4.2 3.2 6.8s-1 4.8-3.2 6.8c-2.2-2-3.2-4.2-3.2-6.8s1-4.8 3.2-6.8Z" />
+            </svg>
+            <div class="settings-card-text">
+              <label class="type-body-strong" for="language-select">Language · Язык</label>
+              <span class="type-caption">
+                {tr("Also sets the default for OCR and translation", "Также язык по умолчанию для OCR и перевода")}
+              </span>
+            </div>
+          </div>
+          <div class="settings-card-control">
+            <select
+              id="language-select"
+              class="fluent-select"
+              value={settings.language}
+              onchange={(e) => changeLanguage((e.currentTarget as HTMLSelectElement).value as UiLanguage)}
+            >
+              <option value="en">English</option>
+              <option value="ru">Русский</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="settings-card">
+          <div class="settings-card-main">
+            <svg class="settings-card-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
               <circle cx="10" cy="10" r="6.5" />
               <path d="M10 3.5a6.5 6.5 0 0 0 0 13V3.5Z" fill="currentColor" stroke="none" />
             </svg>
             <div class="settings-card-text">
-              <label class="type-body-strong" for="theme-select">Тема оформления</label>
+              <label class="type-body-strong" for="theme-select">{tr("Theme", "Тема оформления")}</label>
               <span class="type-caption">
-                Синхронизируется с темой Windows 11 и эффектом Mica
+                {status?.supportsMica
+                  ? tr("Follows the Windows 11 theme and the Mica effect", "Синхронизируется с темой Windows 11 и эффектом Mica")
+                  : tr("Follows the system theme", "Синхронизируется с темой системы")}
               </span>
             </div>
           </div>
@@ -551,9 +632,9 @@ function isRequestedTag(tag: string): boolean {
                 });
               }}
             >
-              <option value="system">Как в системе</option>
-              <option value="dark">Тёмная</option>
-              <option value="light">Светлая</option>
+              <option value="system">{tr("System", "Как в системе")}</option>
+              <option value="dark">{tr("Dark", "Тёмная")}</option>
+              <option value="light">{tr("Light", "Светлая")}</option>
             </select>
           </div>
         </div>
@@ -565,9 +646,9 @@ function isRequestedTag(tag: string): boolean {
               <path d="M11.5 3.5v13" />
             </svg>
             <div class="settings-card-text">
-              <label class="type-body-strong" for="result-mode">Открывать результаты</label>
+              <label class="type-body-strong" for="result-mode">{tr("Open results in", "Открывать результаты")}</label>
               <span class="type-caption">
-                Встроенная панель позволяет переключать поисковики без повторного захвата
+                {tr("The results panel lets you switch engines without a new capture", "Встроенная панель позволяет переключать поисковики без повторного захвата")}
               </span>
             </div>
           </div>
@@ -583,8 +664,8 @@ function isRequestedTag(tag: string): boolean {
                 });
               }}
             >
-              <option value="drawer">Встроенная панель</option>
-              <option value="browser">Браузер по умолчанию</option>
+              <option value="drawer">{tr("Results panel", "Встроенная панель")}</option>
+              <option value="browser">{tr("Default browser", "Браузер по умолчанию")}</option>
             </select>
           </div>
         </div>
@@ -595,9 +676,9 @@ function isRequestedTag(tag: string): boolean {
               <path d="M10 2.8 4 5.2v4.3c0 3.7 2.5 6.8 6 7.7 3.5-.9 6-4 6-7.7V5.2l-6-2.4Z" />
             </svg>
             <div class="settings-card-text">
-              <label class="type-body-strong" for="webview-profile">Профиль встроенной панели</label>
+              <label class="type-body-strong" for="webview-profile">{tr("Results panel profile", "Профиль встроенной панели")}</label>
               <span class="type-caption">
-                Общий профиль хранит вход и меньше показывает капчу; применяется к новым вкладкам
+                {tr("The shared profile keeps you signed in and shows fewer captchas; applies to new tabs", "Общий профиль хранит вход и меньше показывает капчу; применяется к новым вкладкам")}
               </span>
             </div>
           </div>
@@ -613,8 +694,8 @@ function isRequestedTag(tag: string): boolean {
                 });
               }}
             >
-              <option value="persistent">Общий (меньше капчи)</option>
-              <option value="ephemeral">Одноразовый (без истории)</option>
+              <option value="persistent">{tr("Shared (fewer captchas)", "Общий (меньше капчи)")}</option>
+              <option value="ephemeral">{tr("Private (no history)", "Одноразовый (без истории)")}</option>
             </select>
           </div>
         </div>
@@ -623,13 +704,13 @@ function isRequestedTag(tag: string): boolean {
       <!-- Section 2: Search Engines -->
       <section class="group">
         <div class="group-header">
-          <h2 class="type-section group-title">Поисковики</h2>
-          <span class="type-caption">Порядок задаёт клавиши 1–9 на панели действий</span>
+          <h2 class="type-section group-title">{tr("Search engines", "Поисковики")}</h2>
+          <span class="type-caption">{tr("The order sets keys 1–9 on the action bar", "Порядок задаёт клавиши 1–9 на панели действий")}</span>
         </div>
 
         {#if enabledEngineCount === 0}
           <div class="fluent-infobar" data-severity="warning">
-            <span>Все поисковики отключены — на панели оверлея останутся только Копировать, OCR и Перевод.</span>
+            <span>{tr("All engines are off. The action bar will only offer Copy, OCR and Translate.", "Все поисковики отключены — на панели оверлея останутся только Копировать, OCR и Перевод.")}</span>
           </div>
         {/if}
 
@@ -641,7 +722,7 @@ function isRequestedTag(tag: string): boolean {
             {@const shortcutIdx = enabledIndexById.get(spec.id)}
             <div class="engine-card" class:disabled={!enabled}>
               <div class="engine-left">
-                <label class="fluent-switch" aria-label={`Включить ${spec.name}`}>
+                <label class="fluent-switch" aria-label={tr(`Enable ${spec.name}`, `Включить ${spec.name}`)}>
                   <input
                     type="checkbox"
                     role="switch"
@@ -655,7 +736,7 @@ function isRequestedTag(tag: string): boolean {
                   <div class="engine-title-row">
                     <span class="type-body-strong">{spec.name}</span>
                     {#if shortcutIdx !== undefined}
-                      <kbd class="kbd-badge" title={`Клавиша ${shortcutIdx} на оверлее`}>
+                      <kbd class="kbd-badge" title={tr(`Key ${shortcutIdx} in the overlay`, `Клавиша ${shortcutIdx} на оверлее`)}>
                         {shortcutIdx}
                       </kbd>
                     {/if}
@@ -673,21 +754,21 @@ function isRequestedTag(tag: string): boolean {
                   disabled={drawerOnly || settings.resultMode === "browser"}
                   title={
                     drawerOnly
-                      ? "Этот поисковик работает только во встроенной панели"
+                      ? tr("This engine works only in the results panel", "Этот поисковик работает только во встроенной панели")
                       : settings.resultMode === "browser"
-                        ? "Уже выбран режим браузера для всех поисковиков"
-                        : "Всегда открывать этот поисковик в системном браузере"
+                        ? tr("Browser mode is already on for every engine", "Уже выбран режим браузера для всех поисковиков")
+                        : tr("Always open this engine in the system browser", "Всегда открывать этот поисковик в системном браузере")
                   }
                   onclick={() => toggleBrowserOnly(spec.id)}
                 >
-                  В браузер
+                  {tr("In browser", "В браузер")}
                 </button>
                 <button
                   class="fluent-icon-btn"
                   type="button"
                   disabled={i === 0}
-                  aria-label={`Поднять ${spec.name} выше`}
-                  title="Выше"
+                  aria-label={tr(`Move ${spec.name} up`, `Поднять ${spec.name} выше`)}
+                  title={tr("Move up", "Выше")}
                   onclick={() => moveEngine(spec.id, -1)}
                 >
                   <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
@@ -698,8 +779,8 @@ function isRequestedTag(tag: string): boolean {
                   class="fluent-icon-btn"
                   type="button"
                   disabled={i === orderedEngines.length - 1}
-                  aria-label={`Опустить ${spec.name} ниже`}
-                  title="Ниже"
+                  aria-label={tr(`Move ${spec.name} down`, `Опустить ${spec.name} ниже`)}
+                  title={tr("Move down", "Ниже")}
                   onclick={() => moveEngine(spec.id, 1)}
                 >
                   <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
@@ -714,7 +795,7 @@ function isRequestedTag(tag: string): boolean {
 
       <!-- Section 3: OCR & Translation -->
       <section class="group">
-        <h2 class="type-section group-title">Распознавание текста (OCR) и перевод</h2>
+        <h2 class="type-section group-title">{tr("Text recognition (OCR) and translation", "Распознавание текста (OCR) и перевод")}</h2>
 
         <div class="settings-card card-stack">
           <div class="card-top-row">
@@ -723,8 +804,8 @@ function isRequestedTag(tag: string): boolean {
                 <path d="M4 5.5h12M10 5.5v9M6.5 14.5h7" stroke-linecap="round" />
               </svg>
               <div class="settings-card-text">
-                <label class="type-body-strong" for="ocr-langs">Языки OCR</label>
-                <span class="type-caption">Коды BCP-47 в порядке приоритета, например: ru, en</span>
+                <label class="type-body-strong" for="ocr-langs">{tr("OCR languages", "Языки OCR")}</label>
+                <span class="type-caption">{tr("BCP 47 codes in order of priority, for example: en, ru", "Коды BCP-47 в порядке приоритета, например: ru, en")}</span>
               </div>
             </div>
             <div class="settings-card-control">
@@ -732,7 +813,7 @@ function isRequestedTag(tag: string): boolean {
                 id="ocr-langs"
                 class="fluent-input langs-input"
                 bind:value={ocrLanguagesText}
-                placeholder="ru, en"
+                placeholder="en, ru"
                 onkeydown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
@@ -747,7 +828,7 @@ function isRequestedTag(tag: string): boolean {
                 disabled={checkingOcr}
                 onclick={() => void refreshOcrLanguages()}
               >
-                {checkingOcr ? "…" : "Проверить"}
+                {checkingOcr ? "…" : tr("Check", "Проверить")}
               </button>
             </div>
           </div>
@@ -758,18 +839,18 @@ function isRequestedTag(tag: string): boolean {
 
           <div class="ocr-chips-row">
             <span class="type-caption">
-              Установлено в системе ({status?.ocrEngines[0] ?? "OCR не найден"}):
+              {tr("Installed", "Установлено в системе")} ({status?.ocrEngines[0] ?? tr("OCR not found", "OCR не найден")}):
             </span>
             {#if (status?.ocrLanguages.length ?? 0) === 0}
-              <span class="lang-chip missing">Нет установленных пакетов OCR</span>
+              <span class="lang-chip missing">{tr("No OCR languages installed", "Нет установленных пакетов OCR")}</span>
             {:else}
               {#each status?.ocrLanguages ?? [] as tag (tag)}
                 <span class="lang-chip" class:matched={isRequestedTag(tag)}>{tag}</span>
               {/each}
             {/if}
             {#each ocrDiag.missing as miss (miss)}
-              <span class="lang-chip missing" title="Не найден в системе">
-                {miss} — отсутствует
+              <span class="lang-chip missing" title={tr("Not found in the system", "Не найден в системе")}>
+                {miss} — {tr("missing", "отсутствует")}
               </span>
             {/each}
           </div>
@@ -778,10 +859,9 @@ function isRequestedTag(tag: string): boolean {
         {#if ocrDiag.russianMissing && status?.platform === "windows"}
           <div class="fluent-infobar" data-severity="warning">
             <div class="infobar-body">
-              <strong>Русский пакет OCR (ru-RU) не установлен в Windows</strong>
+              <strong>{tr("The Russian OCR package (ru-RU) is not installed in Windows", "Русский пакет OCR (ru-RU) не установлен в Windows")}</strong>
               <p class="type-caption">
-                Откройте Параметры Windows → Время и язык → Язык и регион и включите
-                «Оптическое распознавание символов» для русского языка, или установите его через PowerShell.
+                {tr("Open Windows Settings → Time & language → Language & region and turn on “Optical character recognition” for Russian, or install it with PowerShell.", "Откройте Параметры Windows → Время и язык → Язык и регион и включите «Оптическое распознавание символов» для русского языка, или установите его через PowerShell.")}
               </p>
               <code class="cmd-preview">{WINDOWS_RU_OCR_CMD}</code>
             </div>
@@ -791,14 +871,14 @@ function isRequestedTag(tag: string): boolean {
                 type="button"
                 onclick={() => void api.openLanguageSettings()}
               >
-                Параметры языка
+                {tr("Language settings", "Параметры языка")}
               </button>
               <button
                 class="fluent-btn"
                 type="button"
                 onclick={() => void copyInstallCmd()}
               >
-                {copiedCmd ? "Скопировано" : "Копировать команду"}
+                {copiedCmd ? tr("Copied", "Скопировано") : tr("Copy the command", "Копировать команду")}
               </button>
             </div>
           </div>
@@ -811,8 +891,8 @@ function isRequestedTag(tag: string): boolean {
               <path d="M4.5 13V4.5A1.5 1.5 0 0 1 6 3h7" stroke-linecap="round" />
             </svg>
             <div class="settings-card-text">
-              <span class="type-body-strong" id="copy-ocr-label">Автокопирование распознанного текста</span>
-              <span class="type-caption">Сразу помещать текст в буфер обмена после OCR</span>
+              <span class="type-body-strong" id="copy-ocr-label">{tr("Copy recognised text automatically", "Автокопирование распознанного текста")}</span>
+              <span class="type-caption">{tr("Put the text on the clipboard right after OCR", "Сразу помещать текст в буфер обмена после OCR")}</span>
             </div>
           </div>
           <div class="settings-card-control">
@@ -841,13 +921,13 @@ function isRequestedTag(tag: string): boolean {
               <path d="m11.5 16 2.8-6.5L17 16M12.3 14h3.9" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
             <div class="settings-card-text">
-              <span class="type-body-strong">Переводчик и язык перевода</span>
-              <span class="type-caption">Сервис, открываемый при выборе «Перевести»</span>
+              <span class="type-body-strong">{tr("Translator and target language", "Переводчик и язык перевода")}</span>
+              <span class="type-caption">{tr("The service opened by “Translate”", "Сервис, открываемый при выборе «Перевести»")}</span>
             </div>
           </div>
           <div class="settings-card-control">
             <select
-              aria-label="Сервис перевода"
+              aria-label={tr("Translation service", "Сервис перевода")}
               class="fluent-select"
               value={settings.translateProvider}
               onchange={(e) => {
@@ -857,12 +937,12 @@ function isRequestedTag(tag: string): boolean {
                 });
               }}
             >
-              <option value="yandex">Яндекс Переводчик</option>
-              <option value="google">Google Переводчик</option>
+              <option value="yandex">{tr("Yandex Translate", "Яндекс Переводчик")}</option>
+              <option value="google">{tr("Google Translate", "Google Переводчик")}</option>
               <option value="deepl">DeepL</option>
             </select>
             <select
-              aria-label="Язык перевода"
+              aria-label={tr("Target language", "Язык перевода")}
               class="fluent-select"
               value={settings.translateTarget}
               onchange={(e) => {
@@ -872,10 +952,10 @@ function isRequestedTag(tag: string): boolean {
                 });
               }}
             >
-              {#each COMMON_TARGET_LANGS as lang (lang.code)}
+              {#each targetLangs as lang (lang.code)}
                 <option value={lang.code}>{lang.label}</option>
               {/each}
-              {#if !COMMON_TARGET_LANGS.some((l) => l.code === settings?.translateTarget)}
+              {#if !targetLangs.some((l) => l.code === settings?.translateTarget)}
                 <option value={settings.translateTarget}>{settings.translateTarget}</option>
               {/if}
             </select>
@@ -885,7 +965,7 @@ function isRequestedTag(tag: string): boolean {
 
       <!-- Section 4: System -->
       <section class="group">
-        <h2 class="type-section group-title">Система</h2>
+        <h2 class="type-section group-title">{tr("System", "Система")}</h2>
 
         <div class="settings-card">
           <div class="settings-card-main">
@@ -893,8 +973,8 @@ function isRequestedTag(tag: string): boolean {
               <path d="M10 3v6.5M6.2 5.4a6 6 0 1 0 7.6 0" stroke-linecap="round" />
             </svg>
             <div class="settings-card-text">
-              <span class="type-body-strong" id="autostart-label">Запуск вместе с системой</span>
-              <span class="type-caption">Фоновый старт в трее без показа окна настроек</span>
+              <span class="type-body-strong" id="autostart-label">{tr("Start with the system", "Запуск вместе с системой")}</span>
+              <span class="type-caption">{tr("Starts in the tray without opening this window", "Фоновый старт в трее без показа окна настроек")}</span>
             </div>
           </div>
           <div class="settings-card-control">
@@ -918,7 +998,7 @@ function isRequestedTag(tag: string): boolean {
 
         <footer class="footer">
           <span class="type-caption">
-            Закрытие окна сворачивает приложение в трей. Буферы снимка хранятся только в RAM.
+            {tr("Closing the window keeps the app in the tray. Captured frames stay in memory only.", "Закрытие окна сворачивает приложение в трей. Буферы снимка хранятся только в RAM.")}
           </span>
           <button
             class="fluent-btn-subtle"
@@ -926,7 +1006,7 @@ function isRequestedTag(tag: string): boolean {
             disabled={saving}
             onclick={() => resetDialog?.showModal()}
           >
-            Сбросить по умолчанию
+            {tr("Reset to defaults", "Сбросить по умолчанию")}
           </button>
         </footer>
       </section>
@@ -937,17 +1017,16 @@ function isRequestedTag(tag: string): boolean {
 
 <dialog bind:this={resetDialog} class="fluent-dialog" aria-labelledby="reset-title">
   <div class="fluent-dialog-body">
-    <h2 id="reset-title" class="type-subtitle">Сбросить все настройки?</h2>
+    <h2 id="reset-title" class="type-subtitle">{tr("Reset all settings?", "Сбросить все настройки?")}</h2>
     <p class="type-body">
-      Горячая клавиша, порядок поисковиков, языки OCR, автозапуск и остальные параметры вернутся к
-      исходным. Отменить это нельзя.
+      {tr("The hotkey, engine order, OCR languages, autostart and everything else will return to the defaults. This cannot be undone.", "Горячая клавиша, порядок поисковиков, языки OCR, автозапуск и остальные параметры вернутся к исходным. Отменить это нельзя.")}
     </p>
   </div>
   <div class="fluent-dialog-actions">
-    <button class="fluent-btn" type="button" onclick={() => void resetDefaults()}>Сбросить</button>
+    <button class="fluent-btn" type="button" onclick={() => void resetDefaults()}>{tr("Reset", "Сбросить")}</button>
     <!-- svelte-ignore a11y_autofocus -->
     <button class="fluent-btn-accent" type="button" autofocus onclick={() => resetDialog?.close()}>
-      Отмена
+      {tr("Cancel", "Отмена")}
     </button>
   </div>
 </dialog>

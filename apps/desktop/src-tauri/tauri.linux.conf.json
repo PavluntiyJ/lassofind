@@ -1,0 +1,19 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "lassofind",
+  "bundle": {
+    "targets": ["deb", "rpm", "appimage"],
+    "linux": {
+      "deb": {
+        "depends": ["tesseract-ocr"],
+        "recommends": ["tesseract-ocr-rus"],
+        "desktopTemplate": "../../../packaging/linux/lassofind.desktop"
+      },
+      "rpm": {
+        "depends": ["tesseract"],
+        "recommends": ["tesseract-langpack-rus"],
+        "desktopTemplate": "../../../packaging/linux/lassofind.desktop"
+      }
+    }
+  }
+}
