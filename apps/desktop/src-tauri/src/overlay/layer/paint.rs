@@ -16,7 +16,7 @@ pub(super) const SHADOW: f64 = 12.0;
 const RADIUS: f64 = 8.0;
 const RADIUS_SMALL: f64 = 4.0;
 const BUTTON_H: f64 = 32.0;
-const ICON: f64 = 14.0;
+const ICON: f64 = 16.0;
 const FONT: &str = "Segoe UI Variable Text, Segoe UI, system-ui, Sans";
 const MONO: &str = "Cascadia Code, monospace";
 
@@ -194,6 +194,11 @@ impl Fonts {
 pub(super) enum Icon {
     Frame,
     Lasso,
+    Lens,
+    Yandex,
+    Bing,
+    Sauce,
+    Eye,
     Search,
     Copy,
     Ocr,
@@ -230,6 +235,57 @@ fn icon(cr: &Context, kind: Icon, x: f64, mid: f64) -> Result {
             cr.curve_to(11.1, 11.5, 9.1, 12.2, 7.3, 11.8);
             cr.new_sub_path();
             cr.arc(5.2, 12.0, 1.4, 0.0, 2.0 * PI);
+        }
+        Icon::Lens => {
+            cr.set_line_width(1.7);
+            line(&[(2., 6.), (2., 4.)]);
+            cr.arc(4., 4., 2., PI, PI + FRAC_PI_2);
+            cr.line_to(6., 2.);
+            line(&[(10., 2.), (12., 2.)]);
+            cr.arc(12., 4., 2., -FRAC_PI_2, 0.);
+            cr.line_to(14., 6.);
+            line(&[(2., 10.), (2., 12.)]);
+            cr.arc_negative(4., 12., 2., PI, FRAC_PI_2);
+            cr.line_to(6., 14.);
+            cr.new_sub_path();
+            cr.arc(8., 8., 2.4, 0., 2. * PI);
+            cr.stroke()?;
+            cr.arc(13., 13., 1.5, 0., 2. * PI);
+            cr.fill()?;
+        }
+        Icon::Yandex => {
+            cr.set_line_width(1.7);
+            line(&[(11., 14.), (11., 2.), (8., 2.)]);
+            cr.arc_negative(8., 5.5, 3.5, -FRAC_PI_2, -PI - FRAC_PI_2);
+            cr.line_to(11., 9.);
+            line(&[(8., 9.), (4., 14.)]);
+        }
+        Icon::Bing => {
+            line(&[
+                (4., 2.),
+                (4., 12.),
+                (7., 14.),
+                (13., 10.),
+                (12., 7.),
+                (8., 5.),
+                (10., 9.),
+                (4., 12.),
+            ]);
+            cr.close_path();
+        }
+        Icon::Sauce => {
+            cr.move_to(12., 4.);
+            cr.curve_to(10., 1., 4., 2., 4., 5.);
+            cr.curve_to(4., 9., 12., 7., 12., 11.);
+            cr.curve_to(12., 14., 6., 15., 4., 12.);
+        }
+        Icon::Eye => {
+            cr.move_to(1., 8.);
+            cr.curve_to(5.67, 1.33, 10.33, 1.33, 15., 8.);
+            cr.curve_to(10.33, 14.67, 5.67, 14.67, 1., 8.);
+            cr.close_path();
+            cr.new_sub_path();
+            cr.arc(8., 8., 2., 0., 2. * PI);
         }
         Icon::Search => {
             cr.arc(7.0, 7.0, 4.0, 0.0, 2.0 * PI);
@@ -332,13 +388,20 @@ impl Toolbar {
         let items = actions
             .iter()
             .map(|b| {
-                let icon = match b.action {
-                    ActionKind::Search { .. } => Icon::Search,
+                let icon = match &b.action {
+                    ActionKind::Search { engine_id } => match engine_id.as_str() {
+                        "google_lens" => Icon::Lens,
+                        "yandex" => Icon::Yandex,
+                        "bing" => Icon::Bing,
+                        "saucenao" => Icon::Sauce,
+                        "tineye" => Icon::Eye,
+                        _ => Icon::Search,
+                    },
                     ActionKind::CopyImage => Icon::Copy,
                     ActionKind::Ocr => Icon::Ocr,
                     ActionKind::Translate => Icon::Translate,
                 };
-                let search = icon == Icon::Search;
+                let search = matches!(b.action, ActionKind::Search { .. });
                 let divider = after_search && !search;
                 after_search = search;
                 Item {
@@ -531,6 +594,47 @@ pub(super) fn lasso(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_icons_keep_one_divider_before_local_actions() {
+        let fonts = Fonts::new();
+        let mut actions: Vec<_> = [
+            "google_lens",
+            "yandex",
+            "bing",
+            "saucenao",
+            "tineye",
+            "other",
+        ]
+        .into_iter()
+        .map(|id| ActionButton {
+            label: id.into(),
+            action: ActionKind::Search {
+                engine_id: vs_core::engines::EngineId(id.into()),
+            },
+            shortcut: None,
+        })
+        .collect();
+        actions.push(ActionButton {
+            label: "Copy".into(),
+            action: ActionKind::CopyImage,
+            shortcut: None,
+        });
+        let bar = Toolbar::actions(&actions, 2000., &fonts);
+        assert!(bar.items[6].divider);
+        assert_eq!(bar.items.iter().filter(|item| item.divider).count(), 1);
+        assert_eq!(bar.items[5].icon, Some(Icon::Search));
+        for dark in [true, false] {
+            bar.draw(
+                1.0,
+                &Theme::new(dark),
+                &fonts,
+                None,
+                &Press::Run(actions[0].action.clone()),
+            )
+            .unwrap();
+        }
+    }
 
     #[test]
     fn toolbar_wraps_and_every_button_is_clickable() {

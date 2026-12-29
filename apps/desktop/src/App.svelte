@@ -10,8 +10,10 @@ import type {
   UiLanguage,
   WebviewProfile,
 } from "$contracts";
+import appIcon from "../src-tauri/icons/128x128.png";
 import { type AppStatus, api } from "./lib/api";
-import { orderEngines } from "./lib/engines";
+import EngineIcon from "./lib/EngineIcon.svelte";
+import { moveEngineTo, orderEngines } from "./lib/engines";
 import { formatHotkeyEvent, formatLiveModifiers, isEscapeKey } from "./lib/hotkey";
 import { tr } from "./lib/i18n.svelte";
 import {
@@ -22,6 +24,36 @@ import {
 } from "./lib/ocr-diagnostics";
 import { cloneSettings, createPersistQueue } from "./lib/settings-queue";
 import { applyTheme } from "./lib/theme";
+
+const sections = $derived([
+  { id: "general", name: tr("General", "Общие") },
+  { id: "search", name: tr("Search", "Поиск") },
+  { id: "text", name: tr("Text", "Текст") },
+  { id: "appearance", name: tr("Interface", "Интерфейс") },
+  { id: "about", name: tr("About", "О программе") },
+]);
+let section = $state("general");
+let scrollRegion: HTMLElement;
+let showGuide = $state(true);
+const guideKey = "lassofind.guide.dismissed";
+
+function dismissGuide() {
+  showGuide = false;
+  try {
+    localStorage.setItem(guideKey, "1");
+  } catch {
+    // The guide can still be dismissed for this session.
+  }
+}
+
+async function startCapture() {
+  try {
+    await api.triggerCapture();
+    if (showGuide) dismissGuide();
+  } catch (e) {
+    error = String(e);
+  }
+}
 
 const targetLangs = $derived([
   { code: "ru", label: tr("Russian (ru)", "Русский (ru)") },
@@ -96,6 +128,11 @@ async function load() {
 }
 
 onMount(() => {
+  try {
+    showGuide = !localStorage.getItem(guideKey);
+  } catch {
+    // Some webviews disable local storage.
+  }
   let disposed = false;
   let unlistenHotkey: (() => void) | undefined;
   let unlistenSettings: (() => void) | undefined;
@@ -211,16 +248,12 @@ function isDrawerOnlyEngine(spec: EngineSpec): boolean {
 }
 
 function describeEngine(spec: EngineSpec): string {
-  if (isDrawerOnlyEngine(spec)) {
-    return tr("Results panel only", "Только встроенная панель");
-  }
-  if (spec.strategies.some((s) => s.type === "native_post")) {
-    return tr("Direct upload · panel and browser", "Прямая отправка · панель и браузер");
-  }
-  return tr("Web upload · panel and browser", "Веб-передача · панель и браузер");
+  if (isDrawerOnlyEngine(spec)) return tr("Results panel only", "Только в панели");
+  return settings?.resultMode === "browser" || settings?.browserOnlyEngines.includes(spec.id)
+    ? tr("Default browser", "Браузер по умолчанию")
+    : tr("Results panel", "Встроенная панель");
 }
 
-/** What was set to the old interface language follows the new one. */
 function changeLanguage(next: UiLanguage) {
   void persist((s) => {
     if (s.translateTarget === s.language) s.translateTarget = next;
@@ -249,19 +282,41 @@ function toggleBrowserOnly(id: string) {
   });
 }
 
-function moveEngine(id: string, delta: -1 | 1) {
-  const order = orderedEngines.map((e) => e.id);
-  const i = order.indexOf(id);
-  const j = i + delta;
-  if (i < 0 || j < 0 || j >= order.length) return;
-  const a = order[i];
-  const b = order[j];
-  if (a === undefined || b === undefined) return;
-  order[i] = b;
-  order[j] = a;
+let drag = $state<{ id: string; pointer: number; target: number } | null>(null);
+
+function moveEngine(id: string, index: number) {
   void persist((s) => {
-    s.engineOrder = order;
+    const order = orderEngines(engines, s).map((engine) => engine.id);
+    s.engineOrder = moveEngineTo(order, id, index);
   });
+}
+
+function startDrag(e: PointerEvent, id: string, index: number) {
+  if (drag || e.button !== 0 || !e.isPrimary) return;
+  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  drag = { id, pointer: e.pointerId, target: index };
+}
+
+function trackDrag(e: PointerEvent) {
+  if (!drag || e.pointerId !== drag.pointer) return;
+  const list = (e.currentTarget as HTMLElement).closest(".engine-list");
+  if (!list) return;
+  const bounds = scrollRegion.getBoundingClientRect();
+  if (e.type === "pointermove") {
+    if (e.clientY < bounds.top + 24) scrollRegion.scrollTop -= 12;
+    if (e.clientY > bounds.bottom - 24) scrollRegion.scrollTop += 12;
+  }
+  const row = document.elementFromPoint(e.clientX, e.clientY)?.closest("[data-index]");
+  drag.target = row && list.contains(row) ? Number(row.getAttribute("data-index")) : -1;
+}
+
+function endDrag(e: PointerEvent) {
+  if (!drag || drag.pointer !== e.pointerId) return;
+  trackDrag(e);
+  if (drag.target >= 0 && orderedEngines[drag.target]?.id !== drag.id) {
+    moveEngine(drag.id, drag.target);
+  }
+  drag = null;
 }
 
 async function startHotkeyCapture() {
@@ -417,21 +472,8 @@ function isRequestedTag(tag: string): boolean {
 <div class="shell">
   <header class="topbar">
     <div class="brand">
-      <div class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.6">
-          <path d="M3 7V4.5A1.5 1.5 0 0 1 4.5 3H7M13 3h2.5A1.5 1.5 0 0 1 17 4.5V7M17 13v2.5a1.5 1.5 0 0 1-1.5 1.5H13M7 17H4.5A1.5 1.5 0 0 1 3 15.5V13" stroke-linecap="round" />
-          <circle cx="9.5" cy="9.5" r="3" />
-          <path d="m11.8 11.8 2.2 2.2" stroke-linecap="round" />
-        </svg>
-      </div>
-      <div>
-        <h1 class="type-subtitle">Lassofind</h1>
-        {#if status}
-          <p class="type-caption">
-            v{status.version} · {status.session}{#if status.supportsMica} · Mica{/if}
-          </p>
-        {/if}
-      </div>
+      <img src={appIcon} width="36" height="36" alt="" />
+      <h1 class="type-subtitle">Lassofind</h1>
     </div>
     <div class="topbar-actions">
       <span role="status">
@@ -441,7 +483,7 @@ function isRequestedTag(tag: string): boolean {
         class="fluent-btn-accent"
         type="button"
         disabled={loading}
-        onclick={() => void api.triggerCapture()}
+        onclick={() => void startCapture()}
       >
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
           <rect x="2.5" y="2.5" width="11" height="11" rx="2" stroke-dasharray="3 2" />
@@ -454,7 +496,18 @@ function isRequestedTag(tag: string): boolean {
     </div>
   </header>
 
-  <div class="scroll-region">
+  <nav aria-label={tr("Settings", "Настройки")}>
+    {#each sections as item (item.id)}
+      <button type="button" aria-current={section === item.id ? "page" : undefined}
+        onclick={() => {
+          section = item.id;
+          drag = null;
+          scrollRegion.scrollTop = 0;
+        }}>{item.name}</button>
+    {/each}
+  </nav>
+
+  <div class="scroll-region" bind:this={scrollRegion}>
     <main class="content">
     {#if error}
       <div class="fluent-infobar" data-severity="error" role="alert">
@@ -476,9 +529,17 @@ function isRequestedTag(tag: string): boolean {
         <button class="fluent-btn" type="button" onclick={() => void load()}>{tr("Retry", "Повторить")}</button>
       </div>
     {:else}
-      <!-- Section 1: Capture & Appearance -->
+      {#if section === "general"}
+      {#if showGuide}
+        <section class="guide welcome">
+          <button type="button" class="fluent-icon-btn" aria-label={tr("Dismiss guide", "Скрыть подсказку")} onclick={dismissGuide}>×</button>
+          <h2 class="type-section">{tr("Try your first search", "Попробуйте поиск по картинке")}</h2>
+          <p>{tr("Drag around an object, then pick a search engine. Hold Shift to trace the outline.", "Выделите объект рамкой и выберите поисковик. Чтобы обвести контур, удерживайте Shift.")}</p>
+          <button type="button" class="fluent-btn" onclick={() => void startCapture()}>{tr("Try it now", "Попробовать")}</button>
+        </section>
+      {/if}
       <section class="group">
-        <h2 class="type-section group-title">{tr("Capture and appearance", "Захват и оформление")}</h2>
+        <h2 class="type-section group-title">{tr("Capture and startup", "Захват и запуск")}</h2>
 
         <div class="settings-card">
           <div class="settings-card-main">
@@ -496,7 +557,7 @@ function isRequestedTag(tag: string): boolean {
                 {:else if capturingHotkey}
                   {hotkeyPreview ?? tr("Press the keys…", "Нажмите клавиши…")} {tr("(Esc to cancel)", "(Esc — отмена)")}
                 {:else}
-                  {tr("Starts a selection from any app", "Вызов оверлея выделения из любого приложения")}
+                  {tr("Starts a selection from any app", "Начать выделение в любом приложении")}
                 {/if}
               </span>
               {#if hotkeyHint}
@@ -582,13 +643,46 @@ function isRequestedTag(tag: string): boolean {
         <div class="settings-card">
           <div class="settings-card-main">
             <svg class="settings-card-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M10 3v6.5M6.2 5.4a6 6 0 1 0 7.6 0" stroke-linecap="round" />
+            </svg>
+            <div class="settings-card-text">
+              <span class="type-body-strong" id="autostart-label">{tr("Start with the system", "Запуск вместе с системой")}</span>
+              <span class="type-caption">{tr("Starts in the tray without opening this window", "Окно настроек при запуске не откроется")}</span>
+            </div>
+          </div>
+          <div class="settings-card-control">
+            <label class="fluent-switch">
+              <input
+                type="checkbox"
+                role="switch"
+                aria-labelledby="autostart-label"
+                checked={settings.launchAtLogin}
+                onchange={(e) => {
+                  const checked = (e.currentTarget as HTMLInputElement).checked;
+                  void persist((s) => {
+                    s.launchAtLogin = checked;
+                  });
+                }}
+              />
+              <span class="fluent-switch-track"><span class="fluent-switch-thumb"></span></span>
+            </label>
+          </div>
+        </div>
+
+      </section>
+      {:else if section === "appearance"}
+      <section class="group">
+        <h2 class="type-section group-title">{tr("Language and theme", "Язык и тема")}</h2>
+        <div class="settings-card">
+          <div class="settings-card-main">
+            <svg class="settings-card-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
               <circle cx="10" cy="10" r="6.8" />
               <path d="M3.2 10h13.6M10 3.2c2.2 2 3.2 4.2 3.2 6.8s-1 4.8-3.2 6.8c-2.2-2-3.2-4.2-3.2-6.8s1-4.8 3.2-6.8Z" />
             </svg>
             <div class="settings-card-text">
               <label class="type-body-strong" for="language-select">Language · Язык</label>
               <span class="type-caption">
-                {tr("Also sets the default for OCR and translation", "Также язык по умолчанию для OCR и перевода")}
+                {tr("Also affects text recognition and translation", "Влияет на языки распознавания и перевода")}
               </span>
             </div>
           </div>
@@ -639,6 +733,10 @@ function isRequestedTag(tag: string): boolean {
           </div>
         </div>
 
+      </section>
+      {:else if section === "search"}
+      <section class="group">
+        <h2 class="type-section group-title">{tr("Results", "Результаты")}</h2>
         <div class="settings-card">
           <div class="settings-card-main">
             <svg class="settings-card-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
@@ -648,7 +746,7 @@ function isRequestedTag(tag: string): boolean {
             <div class="settings-card-text">
               <label class="type-body-strong" for="result-mode">{tr("Open results in", "Открывать результаты")}</label>
               <span class="type-caption">
-                {tr("The results panel lets you switch engines without a new capture", "Встроенная панель позволяет переключать поисковики без повторного захвата")}
+                {tr("Try another engine in the panel without selecting the image again", "В панели можно сменить поисковик без повторного выделения")}
               </span>
             </div>
           </div>
@@ -678,7 +776,7 @@ function isRequestedTag(tag: string): boolean {
             <div class="settings-card-text">
               <label class="type-body-strong" for="webview-profile">{tr("Results panel profile", "Профиль встроенной панели")}</label>
               <span class="type-caption">
-                {tr("The shared profile keeps you signed in and shows fewer captchas; applies to new tabs", "Общий профиль хранит вход и меньше показывает капчу; применяется к новым вкладкам")}
+                {tr("A shared profile keeps you signed in. Changes apply to new tabs.", "Общий профиль сохраняет авторизацию. Изменения действуют для новых вкладок.")}
               </span>
             </div>
           </div>
@@ -694,23 +792,22 @@ function isRequestedTag(tag: string): boolean {
                 });
               }}
             >
-              <option value="persistent">{tr("Shared (fewer captchas)", "Общий (меньше капчи)")}</option>
-              <option value="ephemeral">{tr("Private (no history)", "Одноразовый (без истории)")}</option>
+              <option value="persistent">{tr("Shared", "Общий")}</option>
+              <option value="ephemeral">{tr("Private (no history)", "Приватный (без истории)")}</option>
             </select>
           </div>
         </div>
       </section>
 
-      <!-- Section 2: Search Engines -->
       <section class="group">
         <div class="group-header">
           <h2 class="type-section group-title">{tr("Search engines", "Поисковики")}</h2>
-          <span class="type-caption">{tr("The order sets keys 1–9 on the action bar", "Порядок задаёт клавиши 1–9 на панели действий")}</span>
+          <span class="type-caption">{tr("Drag to reorder. Enter uses the first enabled engine.", "Перетащите строки, чтобы изменить порядок. Enter — первый включённый поисковик.")}</span>
         </div>
 
         {#if enabledEngineCount === 0}
           <div class="fluent-infobar" data-severity="warning">
-            <span>{tr("All engines are off. The action bar will only offer Copy, OCR and Translate.", "Все поисковики отключены — на панели оверлея останутся только Копировать, OCR и Перевод.")}</span>
+            <span>{tr("All engines are off. The action bar will only offer Copy, OCR and Translate.", "Все поисковики отключены. На панели останутся «Копировать», OCR и «Перевести».")}</span>
           </div>
         {/if}
 
@@ -720,8 +817,37 @@ function isRequestedTag(tag: string): boolean {
             {const drawerOnly = $derived(isDrawerOnlyEngine(spec))}
             {const browserOnly = $derived(settings.browserOnlyEngines.includes(spec.id))}
             {const shortcutIdx = $derived(enabledIndexById.get(spec.id))}
-            <div class={["engine-card", { disabled: !enabled }]}>
+            <div
+              class={[
+                "engine-card",
+                {
+                  disabled: !enabled,
+                  dragging: drag?.id === spec.id,
+                  "drop-target": drag?.target === i && drag.id !== spec.id,
+                },
+              ]}
+              data-index={i}
+            >
               <div class="engine-left">
+                <button class="fluent-icon-btn grip" type="button"
+                  aria-label={tr(`Reorder ${spec.name} with the arrow keys`, `Переместить ${spec.name} стрелками`)}
+                  title={tr("Drag or use ↑ and ↓", "Перетащите или используйте ↑ и ↓")}
+                  onpointerdown={(e) => startDrag(e, spec.id, i)}
+                  onpointermove={trackDrag}
+                  onpointerup={endDrag}
+                  onpointercancel={() => (drag = null)}
+                  onlostpointercapture={() => (drag = null)}
+                  onkeydown={(e) => {
+                    if (e.key === "Escape") drag = null;
+                    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+                    e.preventDefault();
+                    const index = i + (e.key === "ArrowUp" ? -1 : 1);
+                    if (index >= 0 && index < orderedEngines.length) moveEngine(spec.id, index);
+                  }}>
+                  <svg width="12" height="20" fill="currentColor" aria-hidden="true">
+                    {#each [4, 10, 16] as y}<circle cx="3" cy={y} r="1.4"/><circle cx="9" cy={y} r="1.4"/>{/each}
+                  </svg>
+                </button>
                 <label class="fluent-switch" aria-label={tr(`Enable ${spec.name}`, `Включить ${spec.name}`)}>
                   <input
                     type="checkbox"
@@ -734,6 +860,7 @@ function isRequestedTag(tag: string): boolean {
 
                 <div class="engine-meta">
                   <div class="engine-title-row">
+                    <EngineIcon id={spec.id} />
                     <span class="type-body-strong">{spec.name}</span>
                     {#if shortcutIdx !== undefined}
                       <kbd class="kbd-badge" title={tr(`Key ${shortcutIdx} in the overlay`, `Клавиша ${shortcutIdx} на оверлее`)}>
@@ -755,20 +882,20 @@ function isRequestedTag(tag: string): boolean {
                     drawerOnly
                       ? tr("This engine works only in the results panel", "Этот поисковик работает только во встроенной панели")
                       : settings.resultMode === "browser"
-                        ? tr("Browser mode is already on for every engine", "Уже выбран режим браузера для всех поисковиков")
+                        ? tr("The browser is already the default", "Браузер уже выбран по умолчанию")
                         : tr("Always open this engine in the system browser", "Всегда открывать этот поисковик в системном браузере")
                   }
                   onclick={() => toggleBrowserOnly(spec.id)}
                 >
-                  {tr("In browser", "В браузер")}
+                  {tr("In browser", "В браузере")}
                 </button>
                 <button
                   class="fluent-icon-btn"
                   type="button"
                   disabled={i === 0}
-                  aria-label={tr(`Move ${spec.name} up`, `Поднять ${spec.name} выше`)}
+                  aria-label={tr(`Move ${spec.name} up`, `Переместить ${spec.name} вверх`)}
                   title={tr("Move up", "Выше")}
-                  onclick={() => moveEngine(spec.id, -1)}
+                  onclick={() => moveEngine(spec.id, i - 1)}
                 >
                   <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
                     <path d="M4 10l4-4 4 4" stroke-linecap="round" stroke-linejoin="round" />
@@ -778,9 +905,9 @@ function isRequestedTag(tag: string): boolean {
                   class="fluent-icon-btn"
                   type="button"
                   disabled={i === orderedEngines.length - 1}
-                  aria-label={tr(`Move ${spec.name} down`, `Опустить ${spec.name} ниже`)}
+                  aria-label={tr(`Move ${spec.name} down`, `Переместить ${spec.name} вниз`)}
                   title={tr("Move down", "Ниже")}
-                  onclick={() => moveEngine(spec.id, 1)}
+                  onclick={() => moveEngine(spec.id, i + 1)}
                 >
                   <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
                     <path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round" />
@@ -792,7 +919,7 @@ function isRequestedTag(tag: string): boolean {
         </div>
       </section>
 
-      <!-- Section 3: OCR & Translation -->
+      {:else if section === "text"}
       <section class="group">
         <h2 class="type-section group-title">{tr("Text recognition (OCR) and translation", "Распознавание текста (OCR) и перевод")}</h2>
 
@@ -804,7 +931,7 @@ function isRequestedTag(tag: string): boolean {
               </svg>
               <div class="settings-card-text">
                 <label class="type-body-strong" for="ocr-langs">{tr("OCR languages", "Языки OCR")}</label>
-                <span class="type-caption">{tr("BCP 47 codes in order of priority, for example: en, ru", "Коды BCP-47 в порядке приоритета, например: ru, en")}</span>
+                <span class="type-caption">{tr("Enter language codes in priority order, e.g. en, ru", "Укажите коды языков в порядке приоритета, например ru, en")}</span>
               </div>
             </div>
             <div class="settings-card-control">
@@ -890,8 +1017,8 @@ function isRequestedTag(tag: string): boolean {
               <path d="M4.5 13V4.5A1.5 1.5 0 0 1 6 3h7" stroke-linecap="round" />
             </svg>
             <div class="settings-card-text">
-              <span class="type-body-strong" id="copy-ocr-label">{tr("Copy recognised text automatically", "Автокопирование распознанного текста")}</span>
-              <span class="type-caption">{tr("Put the text on the clipboard right after OCR", "Сразу помещать текст в буфер обмена после OCR")}</span>
+              <span class="type-body-strong" id="copy-ocr-label">{tr("Copy recognised text automatically", "Копировать распознанный текст автоматически")}</span>
+              <span class="type-caption">{tr("This also copies the original text when you translate a selection", "При переводе выделенной области исходный текст тоже попадёт в буфер обмена")}</span>
             </div>
           </div>
           <div class="settings-card-control">
@@ -920,8 +1047,8 @@ function isRequestedTag(tag: string): boolean {
               <path d="m11.5 16 2.8-6.5L17 16M12.3 14h3.9" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
             <div class="settings-card-text">
-              <span class="type-body-strong">{tr("Translator and target language", "Переводчик и язык перевода")}</span>
-              <span class="type-caption">{tr("The service opened by “Translate”", "Сервис, открываемый при выборе «Перевести»")}</span>
+              <span class="type-body-strong">{tr("Translator and target language", "Сервис и язык перевода")}</span>
+              <span class="type-caption">{tr("Translations open in your browser", "Перевод откроется в браузере")}</span>
             </div>
           </div>
           <div class="settings-card-control">
@@ -962,42 +1089,26 @@ function isRequestedTag(tag: string): boolean {
         </div>
       </section>
 
-      <!-- Section 4: System -->
+      {:else}
       <section class="group">
-        <h2 class="type-section group-title">{tr("System", "Система")}</h2>
-
-        <div class="settings-card">
-          <div class="settings-card-main">
-            <svg class="settings-card-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-              <path d="M10 3v6.5M6.2 5.4a6 6 0 1 0 7.6 0" stroke-linecap="round" />
-            </svg>
-            <div class="settings-card-text">
-              <span class="type-body-strong" id="autostart-label">{tr("Start with the system", "Запуск вместе с системой")}</span>
-              <span class="type-caption">{tr("Starts in the tray without opening this window", "Фоновый старт в трее без показа окна настроек")}</span>
-            </div>
-          </div>
-          <div class="settings-card-control">
-            <label class="fluent-switch">
-              <input
-                type="checkbox"
-                role="switch"
-                aria-labelledby="autostart-label"
-                checked={settings.launchAtLogin}
-                onchange={(e) => {
-                  const checked = (e.currentTarget as HTMLInputElement).checked;
-                  void persist((s) => {
-                    s.launchAtLogin = checked;
-                  });
-                }}
-              />
-              <span class="fluent-switch-track"><span class="fluent-switch-thumb"></span></span>
-            </label>
-          </div>
+        <h2 class="type-section group-title">Lassofind v{status?.version} · {status?.session}</h2>
+        <p class="type-caption">{tr("Image search, offline text recognition and translation. No account or telemetry.", "Поиск по картинке, распознавание текста без интернета и перевод. Без регистрации и телеметрии.")}</p>
+        <div class="guide">
+          <h3 class="type-section">{tr("Selection shortcuts", "Клавиши выделения")}</h3>
+          {#each [
+            ["Enter", tr("Run the highlighted action", "Выполнить основное действие")],
+            ["L", tr("Switch between rectangle and lasso", "Переключиться между рамкой и обводкой")],
+            ["C", tr("Copy the image", "Скопировать изображение")],
+            ["T", tr("Recognise text offline", "Распознать текст без интернета")],
+            ["R", tr("Translate text", "Перевести текст")],
+            ["Esc", tr("Cancel", "Отменить выделение")],
+          ] as shortcut}
+            <div class="shortcut"><kbd class="kbd-badge">{shortcut[0]}</kbd> {shortcut[1]}</div>
+          {/each}
         </div>
-
         <footer class="footer">
           <span class="type-caption">
-            {tr("Closing the window keeps the app in the tray. Captured frames stay in memory only.", "Закрытие окна сворачивает приложение в трей. Буферы снимка хранятся только в RAM.")}
+            {tr("Lassofind stays in the tray when you close this window.", "После закрытия окна Lassofind продолжит работать в трее.")}
           </span>
           <button
             class="fluent-btn-subtle"
@@ -1005,10 +1116,11 @@ function isRequestedTag(tag: string): boolean {
             disabled={saving}
             onclick={() => resetDialog?.showModal()}
           >
-            {tr("Reset to defaults", "Сбросить по умолчанию")}
+            {tr("Reset to defaults", "Сбросить настройки")}
           </button>
         </footer>
       </section>
+      {/if}
     {/if}
     </main>
   </div>
@@ -1018,7 +1130,7 @@ function isRequestedTag(tag: string): boolean {
   <div class="fluent-dialog-body">
     <h2 id="reset-title" class="type-subtitle">{tr("Reset all settings?", "Сбросить все настройки?")}</h2>
     <p class="type-body">
-      {tr("The hotkey, engine order, OCR languages, autostart and everything else will return to the defaults. This cannot be undone.", "Горячая клавиша, порядок поисковиков, языки OCR, автозапуск и остальные параметры вернутся к исходным. Отменить это нельзя.")}
+      {tr("This restores the original settings, including your shortcut and search engine order. You can’t undo this.", "Все параметры, включая сочетание клавиш и порядок поисковиков, вернутся к исходным значениям. Отменить сброс нельзя.")}
     </p>
   </div>
   <div class="fluent-dialog-actions">
@@ -1078,18 +1190,82 @@ function isRequestedTag(tag: string): boolean {
     gap: 12px;
   }
 
-  .brand-mark {
-    width: 34px;
-    height: 34px;
-    border-radius: var(--radius-md);
-    display: grid;
-    place-items: center;
-    background: var(--accent);
-    color: var(--text-on-accent);
+  nav {
+    display: flex;
+    gap: clamp(4px, 2vw, 22px);
+    padding: 0 clamp(12px, 3vw, 24px);
+    border-bottom: 1px solid var(--divider);
+    overflow-x: auto;
+    flex-shrink: 0;
   }
 
-  .brand p {
-    margin: 0;
+  nav button {
+    background: transparent;
+    border: 0;
+    border-bottom: 3px solid transparent;
+    color: var(--fg-secondary);
+    padding: 10px 4px;
+    font: inherit;
+    white-space: nowrap;
+  }
+
+  nav button:hover, nav button[aria-current] {
+    color: var(--fg-primary);
+  }
+
+  nav button[aria-current] {
+    border-color: var(--accent);
+  }
+
+  nav button:focus-visible {
+    outline-offset: -3px;
+  }
+
+  .guide {
+    padding: 16px;
+    border-radius: var(--radius-md);
+    background: var(--card-bg);
+    border: 1px solid var(--stroke-card);
+  }
+
+  .welcome {
+    background: var(--info-bg);
+    border-color: var(--info-border);
+  }
+
+  .welcome .fluent-icon-btn {
+    float: right;
+    margin: -8px;
+    font-size: 20px;
+  }
+
+  .guide p {
+    margin: 4px 24px 12px 0;
+    color: var(--fg-secondary);
+  }
+
+  .shortcut {
+    display: grid;
+    grid-template-columns: 56px 1fr;
+    align-items: center;
+    gap: 12px;
+    margin-top: 10px;
+  }
+
+  .grip {
+    width: 20px;
+    touch-action: none;
+    cursor: grab;
+  }
+
+  .engine-card.dragging {
+    opacity: 0.65;
+  }
+
+  .engine-card.drop-target {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    background: var(--info-bg);
   }
 
   .topbar-actions {
@@ -1331,7 +1507,17 @@ function isRequestedTag(tag: string): boolean {
     opacity: 0.4;
   }
 
+  @media (max-width: 580px) {
+    .content, .topbar { padding-inline: 12px; }
+    .topbar .kbd-badge { display: none; }
+    .topbar-actions, .engine-left { gap: 6px; }
+    .engine-card { padding: 10px 8px; gap: 4px; }
+    .settings-card-control, .fluent-infobar { flex-wrap: wrap; max-width: 100%; }
+    .hotkey-input { width: 140px; }
+  }
+
   @media (forced-colors: active) {
+    nav button[aria-current] { border-color: Highlight; }
     .browser-pill.active {
       forced-color-adjust: none;
       background: Highlight;

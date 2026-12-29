@@ -383,9 +383,9 @@ onMount(() => {
             class={["fluent-icon-btn", { "active-toggle": pickerOpen }]}
             disabled={repeatId === null}
             title={repeatId === null
-              ? tr("This tab’s image is no longer kept, make a new capture", "Фрагмент этой вкладки больше не хранится, нужен новый захват")
-              : tr("Send the same image to another engine", "Отправить этот же скриншот в другой поисковик")}
-            aria-label={tr("Search the current image elsewhere", "Добавить поиск по текущему фрагменту")}
+              ? tr("This image is no longer available. Select the area again.", "Этот фрагмент больше недоступен. Выделите область заново.")
+              : tr("Send the same image to another engine", "Искать тот же фрагмент в другом поисковике")}
+            aria-label={tr("Search the current image elsewhere", "Искать тот же фрагмент в другом поисковике")}
             onclick={() => (pickerOpen = !pickerOpen)}
           >
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
@@ -547,7 +547,7 @@ onMount(() => {
             {#if activeTab.status.kind === "consent"}
               <strong>{tr("Consent page", "Страница согласия")}</strong> {tr("— confirm it below or open it in your browser.", "— подтвердите ниже или откройте в своём браузере.")}
             {:else}
-              <strong>{tr("The engine asks for verification (captcha)", "Поисковик запросил проверку (капчу)")}</strong> {tr("— you can open the page in your main browser.", "— можно открыть страницу в основном браузере.")}
+              <strong>{tr("Verification required", "Требуется проверка")}</strong> {tr("— you can open the page in your main browser.", "— можно открыть страницу в основном браузере.")}
             {/if}
           </div>
           <div class="banner-actions">
@@ -590,7 +590,7 @@ onMount(() => {
             {#if repeatId !== null}
               {tr("Copy the image and paste it on the page, or try again.", "Скопируйте фрагмент и вставьте его на странице или повторите попытку.")}
             {:else}
-              {tr("Make a new capture.", "Выполните новый захват.")}
+              {tr("Select the area again.", "Выделите область заново.")}
             {/if}
           </div>
           <div class="banner-actions">
@@ -649,7 +649,7 @@ onMount(() => {
   {#if !activeTab}
     <div class="empty-state">
       <div class="empty-card">
-        <p class="type-body-strong">{tr("No open tabs", "Нет активных вкладок")}</p>
+        <p class="type-body-strong">{tr("No open tabs", "Нет открытых вкладок")}</p>
         <p class="type-caption">
           {tr("Select an area of the screen, or send the last image to another engine.", "Выделите область на экране или отправьте последний фрагмент в другой поисковик.")}
         </p>
@@ -690,7 +690,7 @@ onMount(() => {
               class="fluent-btn-subtle"
               onclick={() => void api.triggerCapture()}
             >
-              {tr("New capture", "Новый захват")}
+              {tr("New capture", "Выделить заново")}
             </button>
           </div>
         </div>
@@ -700,7 +700,7 @@ onMount(() => {
     <div class="panel-body ocr-pane">
       <div class="ocr-header">
         <div class="ocr-meta">
-          <span class="type-caption">{tr("Engine:", "Движок:")} {activeTab.content.engine}</span>
+          <span class="type-caption">{activeTab.content.engine}</span>
           {#each activeTab.content.languages as lang (lang)}
             <span class="meta-pill">{lang}</span>
           {/each}
@@ -708,13 +708,13 @@ onMount(() => {
             <span class="meta-pill success">{tr("Copied", "Скопировано")}</span>
           {/if}
         </div>
-        <span class="type-caption">{textStats.words} {tr("words", "сл.")} · {textStats.chars} {tr("characters", "симв.")}</span>
+        <span class="type-caption">{tr("Words", "Слов")} {textStats.words} · {tr("Characters", "Символов")} {textStats.chars}</span>
       </div>
 
       {#if activeTab.content.missingLanguages.length > 0}
         <div class="fluent-infobar" data-severity="warning" role="status">
           <span>
-            {tr("Recognition language not installed:", "Не установлен язык распознавания:")} {activeTab.content.missingLanguages.join(", ")}{tr(". Text in it may contain mistakes.", ". Текст на нём мог распознаться с ошибками.")}
+            {tr("Missing OCR data for", "Нет данных OCR для следующих языков —")} {activeTab.content.missingLanguages.join(", ")}{tr(". Check the recognised text for errors.", ". Проверьте текст на ошибки.")}
           </span>
           <button
             type="button"

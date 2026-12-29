@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="268" height="46" viewBox="0 0 268 46">
+  <title>Download Lassofind</title>
+  <rect x="1" y="1" width="266" height="44" rx="10" fill="#5345ce" stroke="#877afa"/>
+  <g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M27 13v13m-5-5 5 5 5-5M18 27v3a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/>
+  </g>
+  <text x="150" y="29" text-anchor="middle" fill="#fff" font-family="DejaVu Sans, sans-serif" font-size="16" font-weight="bold">Download Lassofind</text>
+</svg>

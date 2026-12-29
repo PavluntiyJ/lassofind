@@ -2,7 +2,7 @@
   "name": "lassofind",
   "private": true,
   "license": "Apache-2.0",
-  "description": "Circle-to-Search style visual search for the desktop: freeze the screen, select, search with any engine.",
+  "description": "Search by image, recognise text offline or translate a selection on Windows and Linux.",
   "workspaces": [
     "apps/desktop"
   ],

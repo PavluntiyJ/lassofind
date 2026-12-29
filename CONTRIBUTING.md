@@ -68,6 +68,10 @@ Dependabot opens one grouped pull request per ecosystem each month. The `tauri`
 crate and `@tauri-apps/*` packages must share a minor version, so if one pull
 request moves Tauri, merge the matching one too.
 
-To release: set the version in `Cargo.toml`, `apps/desktop/package.json` and
-`apps/desktop/src-tauri/tauri.conf.json`, update `CHANGELOG.md`, and push a
-`vX.Y.Z` tag. The release workflow builds a draft for you to check and publish.
+To prepare a release, set the version in `Cargo.toml`, `apps/desktop/package.json` and
+`apps/desktop/src-tauri/tauri.conf.json`, add a `## [X.Y.Z] - YYYY-MM-DD`
+entry in `CHANGELOG.md`, and push a `vX.Y.Z` tag. The workflow prepares a draft
+with a versioned title and download links. With both sets of packages in `dist/`,
+run `bash scripts/release.sh vX.Y.Z` to preview the notes and checksums locally.
+Check the filenames and notes before publishing. Links to the assets become
+public when the release is published.
