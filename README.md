@@ -39,7 +39,7 @@ Packages are on the [releases page](../../releases).
 | Windows 10 and 11 | Installer or portable `.exe` |
 | Debian 13, Ubuntu 24.04 and newer | `.deb` |
 | Fedora | `.rpm` |
-| Other distributions | AppImage; install Tesseract separately for text recognition |
+| Other distributions | AppImage; install Tesseract separately for text recognition. On Wayland, bind a system shortcut to `<AppImage path> capture`, because the built-in hotkey needs an installed package |
 
 The packages are not signed, so Windows SmartScreen may warn about them. Each
 release has a `SHA256SUMS` file to check the download against.

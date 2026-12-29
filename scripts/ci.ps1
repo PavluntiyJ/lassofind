@@ -128,6 +128,7 @@ if ($Package) {
         $release = Join-Path $Root 'target/release'
         $version = (Get-Content (Join-Path $Root 'apps/desktop/src-tauri/tauri.conf.json') -Raw | ConvertFrom-Json).version
         Get-ChildItem (Join-Path $release 'bundle') -Recurse -File -Include '*.exe', '*.msi', '*.deb', '*.AppImage', '*.rpm', '*.dmg' |
+            Where-Object Name -notlike 'linuxdeploy*' | # AppImage build tools
             ForEach-Object {
                 Copy-Item $_.FullName $dist -Force
                 Write-Host "  dist/$($_.Name)"
