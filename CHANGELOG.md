@@ -5,6 +5,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
 ### Added
 
 - On Linux, settings show the commands that install Tesseract and missing languages.
@@ -19,6 +21,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
   with "sorry" in the title are not taken for a captcha.
 - Ctrl+A in the Wayland overlay works before the pointer moves.
 - Settings start one Tesseract process fewer each time they get focus.
+- Updated zbus to fix RUSTSEC-2026-0740.
 
 ## [0.2.0] - 2026-12-29
 
