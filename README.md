@@ -10,7 +10,7 @@
 </p>
 <p align="center">
   <a href="#download">Which file do I need?</a> ·
-  <a href="CHANGELOG.md">Version 0.3.0</a> ·
+  <a href="CHANGELOG.md">Version 0.3.1</a> ·
   <a href="#shortcuts">Shortcuts</a> ·
   <a href="#privacy">Privacy</a> ·
   <a href="README.ru.md">Русский</a>

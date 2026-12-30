@@ -100,6 +100,21 @@ pub(crate) fn set_window_transitions_disabled(window: &Window, disabled: bool) {
 #[cfg(not(windows))]
 pub(crate) fn set_window_transitions_disabled(_window: &Window, _disabled: bool) {}
 
+/// Makes the title bar buttons clickable on Wayland. tao puts its title bar in
+/// an event box that covers the buttons until GTK rebuilds them, so in a new
+/// window minimize, maximize and close ignore clicks.
+#[cfg(target_os = "linux")]
+pub(crate) fn uncover_title_bar_buttons(window: &WebviewWindow) {
+    use gtk::prelude::{Cast, EventBoxExt, GtkWindowExt};
+
+    if let Ok(window) = window.gtk_window()
+        && let Some(title_bar) = window.titlebar()
+        && let Ok(event_box) = title_bar.downcast::<gtk::EventBox>()
+    {
+        event_box.set_above_child(false);
+    }
+}
+
 pub(crate) fn apply_main_window(window: &WebviewWindow, pref: ThemePreference) {
     let _ = window.set_theme(to_tauri_theme(pref));
     if supports_mica() {

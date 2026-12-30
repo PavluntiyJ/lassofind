@@ -231,6 +231,8 @@ pub fn run() {
 
             let handle = app.handle().clone();
             if let Some(main) = handle.get_webview_window("main") {
+                #[cfg(target_os = "linux")]
+                appearance::uncover_title_bar_buttons(&main);
                 let settings = settings_store::current(&handle);
                 appearance::apply_main_window(&main, settings.theme);
             }
