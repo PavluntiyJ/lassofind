@@ -221,6 +221,13 @@
             "type": "string"
           }
         },
+        "hosts": {
+          "description": "The engine's own domains, subdomains included. The image is given only\nto `https` pages on them; engines redirect to regional domains.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "inputSelector": {
           "type": "string"
         },
@@ -236,6 +243,7 @@
       },
       "required": [
         "pageUrl",
+        "hosts",
         "inputSelector"
       ]
     },

@@ -20,6 +20,7 @@ import {
   analyzeOcrLanguages,
   parseLanguageList,
   primarySubtag,
+  tesseractInstallCommands,
   WINDOWS_RU_OCR_CMD,
 } from "./lib/ocr-diagnostics";
 import { cloneSettings, createPersistQueue } from "./lib/settings-queue";
@@ -87,7 +88,7 @@ let resetDialog = $state<HTMLDialogElement | null>(null);
 let ocrLanguagesText = $state("");
 let ocrNotice = $state<string | null>(null);
 let checkingOcr = $state(false);
-let copiedCmd = $state(false);
+let copiedCmd = $state<string | null>(null);
 let copiedWayland = $state(false);
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -241,6 +242,11 @@ const enabledEngineCount = $derived.by(() => {
 
 const ocrDiag = $derived.by(() =>
   analyzeOcrLanguages(settings?.ocrLanguages ?? [], status?.ocrLanguages ?? []),
+);
+const linuxOcrCommands = $derived(
+  status?.platform === "linux"
+    ? tesseractInstallCommands(ocrDiag.missing, status.ocrEngines.length > 0)
+    : [],
 );
 
 function isDrawerOnlyEngine(spec: EngineSpec): boolean {
@@ -423,13 +429,13 @@ async function refreshOcrLanguages() {
   }
 }
 
-async function copyInstallCmd() {
+async function copyInstallCmd(command: string) {
   try {
-    await api.copyText(WINDOWS_RU_OCR_CMD);
-    copiedCmd = true;
+    await api.copyText(command);
+    copiedCmd = command;
     if (cmdTimer) clearTimeout(cmdTimer);
     cmdTimer = setTimeout(() => {
-      copiedCmd = false;
+      copiedCmd = null;
       cmdTimer = null;
     }, 1800);
   } catch (e) {
@@ -1002,10 +1008,39 @@ function isRequestedTag(tag: string): boolean {
               <button
                 class="fluent-btn"
                 type="button"
-                onclick={() => void copyInstallCmd()}
+                onclick={() => void copyInstallCmd(WINDOWS_RU_OCR_CMD)}
               >
                 {copiedCmd ? tr("Copied", "Скопировано") : tr("Copy the command", "Копировать команду")}
               </button>
+            </div>
+          </div>
+        {/if}
+
+        {#if linuxOcrCommands.length > 0}
+          <div class="fluent-infobar" data-severity="warning">
+            <div class="infobar-body">
+              <strong>
+                {status?.ocrEngines.length
+                  ? tr("Some OCR languages are not installed", "Установлены не все языки OCR")
+                  : tr("Text recognition needs Tesseract", "Для распознавания текста нужен Tesseract")}
+              </strong>
+              <p class="type-caption">
+                {tr("Run the command for your system in a terminal, then return to this window.", "Выполните в терминале команду для своей системы и вернитесь в это окно.")}
+              </p>
+              {#each linuxOcrCommands as { distro, command } (distro)}
+                <span class="type-caption">{distro}</span>
+                <div class="cmd-row">
+                  <code class="cmd-preview">{command}</code>
+                  <button
+                    class="fluent-btn"
+                    type="button"
+                    aria-label={tr(`Copy the command for ${distro}`, `Копировать команду для ${distro}`)}
+                    onclick={() => void copyInstallCmd(command)}
+                  >
+                    {copiedCmd === command ? tr("Copied", "Скопировано") : tr("Copy", "Копировать")}
+                  </button>
+                </div>
+              {/each}
             </div>
           </div>
         {/if}
@@ -1404,6 +1439,17 @@ function isRequestedTag(tag: string): boolean {
     flex-direction: column;
     gap: 6px;
     flex-shrink: 0;
+  }
+
+  .cmd-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .cmd-row .cmd-preview {
+    flex: 1;
+    min-width: 0;
   }
 
   .cmd-preview {

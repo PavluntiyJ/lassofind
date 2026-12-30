@@ -74,6 +74,8 @@ pub struct InjectPayload {
     pub protocol_version: u32,
     pub engine_id: EngineId,
     pub page_url: String,
+    /// See [`crate::engines::InjectFileInput::hosts`].
+    pub hosts: Vec<String>,
     pub click_before: Vec<String>,
     pub input_selector: String,
     pub wait_timeout_ms: u32,
@@ -162,6 +164,7 @@ pub fn inject_payload(
         protocol_version: PROTOCOL_VERSION,
         engine_id: engine.id.clone(),
         page_url: template::render(&s.page_url, &ctx.vars(), true)?,
+        hosts: s.hosts.clone(),
         click_before: s.click_before.clone(),
         input_selector: s.input_selector.clone(),
         wait_timeout_ms: s.wait_timeout_ms,
@@ -347,18 +350,18 @@ mod tests {
         assert!(!js.contains("</script><script>alert"));
     }
 
-    /// Runs the rendered script in Node with a stubbed page on a foreign site:
-    /// it must parse, run and refuse. Node is a build requirement of the repo.
-    #[test]
-    fn rendered_inject_script_is_valid_javascript() {
+    /// Runs the rendered script in Node with a stubbed page at `location` and
+    /// returns its state. Node is a build requirement of the repo.
+    fn inject_state_at(engine: &str, location: &str) -> String {
         use std::io::Write as _;
         use std::process::{Command, Stdio};
 
         let reg = EngineRegistry::bundled().unwrap();
-        let p = inject_payload(reg.get("tineye").unwrap(), &image(), &ctx()).unwrap();
+        let p = inject_payload(reg.get(engine).unwrap(), &image(), &ctx()).unwrap();
         let js = format!(
             "globalThis.window = globalThis;\n\
-             globalThis.location = new URL('https://example.com/');\n\
+             globalThis.location = new URL('{location}');\n\
+             globalThis.document = {{ readyState: 'loading', addEventListener() {{}} }};\n\
              const result = {};\n\
              process.stdout.write(result.state);",
             render_inject_script(&p)
@@ -382,6 +385,31 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "error");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    #[test]
+    fn inject_script_refuses_foreign_sites() {
+        assert_eq!(inject_state_at("tineye", "https://example.com/"), "error");
+        for url in [
+            "https://google.com.example.org/",
+            "https://notgoogle.com/",
+            "http://www.google.com/",
+        ] {
+            assert_eq!(inject_state_at("google_lens", url), "error", "{url}");
+        }
+    }
+
+    #[test]
+    fn inject_script_runs_on_regional_domains() {
+        for (engine, url) in [
+            ("google_lens", "https://www.google.com/?olud"),
+            ("google_lens", "https://www.google.de/"),
+            ("google_lens", "https://www.google.co.uk/"),
+            ("yandex", "https://ya.ru/images/"),
+            ("yandex", "https://yandex.com.tr/gorsel/"),
+        ] {
+            assert_eq!(inject_state_at(engine, url), "waiting", "{url}");
+        }
     }
 }

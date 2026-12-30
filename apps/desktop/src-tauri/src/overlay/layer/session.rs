@@ -828,11 +828,10 @@ impl Session {
                 };
             }
             Command::SelectAll => {
-                // The screen in use, else the one under the pointer.
-                if self.model.is_empty()
-                    && let Some((screen, _)) = self.pointer_at
-                {
-                    self.activate(screen);
+                // The screen in use, else the one under the pointer. The key
+                // can come before the pointer has entered any screen.
+                if self.model.is_empty() {
+                    self.activate(self.pointer_at.map_or(self.active, |(s, _)| s));
                 }
                 self.model.select_all();
             }

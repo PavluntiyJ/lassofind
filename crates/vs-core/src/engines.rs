@@ -191,6 +191,9 @@ pub enum FileEncoding {
 #[serde(rename_all = "camelCase")]
 pub struct InjectFileInput {
     pub page_url: String,
+    /// The engine's own domains, subdomains included. The image is given only
+    /// to `https` pages on them; engines redirect to regional domains.
+    pub hosts: Vec<String>,
     /// Selectors clicked in order before looking for the input.
     #[serde(default)]
     pub click_before: Vec<String>,
@@ -364,6 +367,7 @@ fn validate_strategy(strategy: &Strategy) -> Result<(), String> {
         }
         Strategy::InjectFileInput(s) => {
             check_url_template(&s.page_url, BASIC)?;
+            check_hosts(s)?;
             if s.input_selector.trim().is_empty() {
                 return Err("inputSelector is empty".into());
             }
@@ -396,6 +400,37 @@ fn check_url_template(url: &str, allowed: &[TemplateVar]) -> Result<(), String> 
         }
     }
     Ok(())
+}
+
+fn check_hosts(s: &InjectFileInput) -> Result<(), String> {
+    for host in &s.hosts {
+        let labels: Vec<&str> = host.split('.').collect();
+        let valid = labels.len() >= 2
+            && labels.iter().all(|l| {
+                !l.is_empty()
+                    && l.bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            });
+        if !valid {
+            return Err(format!("`{host}` in hosts is not a lowercase domain"));
+        }
+    }
+    let rest = s.page_url.trim_start_matches("https://");
+    let page_host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host_matches(page_host, &s.hosts) {
+        Ok(())
+    } else {
+        Err(format!("hosts must cover pageUrl `{}`", s.page_url))
+    }
+}
+
+/// Whether `host` is one of `domains` or a subdomain of one. Same rule as in
+/// `shared/handoff/inject.js`.
+pub fn host_matches(host: &str, domains: &[String]) -> bool {
+    domains.iter().any(|domain| {
+        host.strip_suffix(domain.as_str())
+            .is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
+    })
 }
 
 fn check_field(name: &str) -> Result<(), String> {
@@ -467,6 +502,19 @@ mod tests {
             "image":{{"format":"jpeg","maxDimension":1024,"maxBytes":1048576}},
             "strategies":[{strategy}]}}]}}"#
         )
+    }
+
+    #[test]
+    fn inject_hosts_are_domains_that_cover_the_page() {
+        let load = |hosts: &str| {
+            EngineRegistry::from_json(&minimal(&format!(
+                r#"{{"type":"inject_file_input","pageUrl":"https://www.x.com/a","hosts":{hosts},"inputSelector":"input"}}"#
+            )))
+        };
+        assert!(load(r#"["x.com","x.co.uk"]"#).is_ok());
+        for bad in ["[]", r#"["y.com"]"#, r#"["com"]"#, r#"["x.com",".x.org"]"#] {
+            assert!(load(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

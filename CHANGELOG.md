@@ -5,6 +5,24 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
+### Added
+
+- On Linux, settings show the commands that install Tesseract and missing languages.
+- Copying the image from the results panel is confirmed on the button.
+
+### Fixed
+
+- Images are uploaded when an engine redirects to its regional domain, and the
+  panel says so when an image could not be uploaded.
+- The results panel no longer appears in a capture started from it.
+- "Open in browser" no longer opens a used-up local page, and ordinary results
+  with "sorry" in the title are not taken for a captcha.
+- Ctrl+A in the Wayland overlay works before the pointer moves.
+- Settings start one Tesseract process fewer each time they get focus.
+- Updated zbus to fix RUSTSEC-2026-0740.
+
 ## [0.2.0] - 2026-12-29
 
 ### Changed

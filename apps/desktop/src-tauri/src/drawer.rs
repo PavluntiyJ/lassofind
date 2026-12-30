@@ -19,7 +19,7 @@ use tauri::{
 };
 use tauri_plugin_opener::OpenerExt;
 use vs_core::actions::{ActionKind, DrawerState, DrawerTab, TabContent, TabStatus};
-use vs_core::engines::{BlockKind, EngineId, EngineSpec};
+use vs_core::engines::{BlockKind, EngineId, EngineSpec, host_matches};
 use vs_core::geometry::{MonitorId, MonitorInfo};
 use vs_core::platform::LanguageTag;
 use vs_core::settings::{Settings, WebviewProfile};
@@ -28,7 +28,7 @@ use vs_search::plan::SearchStep;
 use crate::actions::Captured;
 
 const DRAWER_WINDOW: &str = "drawer";
-const DRAWER_UI_WEBVIEW: &str = "drawer-ui";
+pub(crate) const DRAWER_UI_WEBVIEW: &str = "drawer-ui";
 const DEFAULT_CHROME_HEIGHT: f64 = 84.0;
 const MIN_CHROME_HEIGHT: f64 = 38.0;
 const TEXT_TAB_ID: &str = "ocr";
@@ -78,20 +78,20 @@ struct TabMeta {
 /// Script that puts the image into the engine's own page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingInject {
-    page_url: String,
+    hosts: Vec<String>,
     script: String,
 }
 
-/// Same rule as `site()` in `shared/handoff/inject.js`, checked before the
-/// image is handed to the page at all.
-fn same_site(a: &str, b: &str) -> bool {
-    fn site(url: &str) -> Option<String> {
-        let url = Url::parse(url).ok().filter(|u| u.scheme() == "https")?;
-        let host = url.host_str()?;
-        let labels: Vec<&str> = host.rsplit('.').take(2).collect();
-        Some(labels.join("."))
-    }
-    site(a).is_some_and(|s| Some(s) == site(b))
+/// Checked before the image is handed to the page at all; the script repeats it.
+fn is_own_page(url: &str, hosts: &[String]) -> bool {
+    Url::parse(url).is_ok_and(|u| {
+        u.scheme() == "https" && u.host_str().is_some_and(|host| host_matches(host, hosts))
+    })
+}
+
+/// The app's own one-shot handoff page, useless once it has been opened.
+fn is_handoff_page(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| u.host_str() == Some("127.0.0.1"))
 }
 
 /// Pure drawer tab state machine, independent of Tauri so it is unit-testable.
@@ -99,11 +99,23 @@ fn same_site(a: &str, b: &str) -> bool {
 pub(crate) struct DrawerModel {
     state: DrawerState,
     meta: HashMap<String, TabMeta>,
+    /// The panel was hidden to start a capture from it, and comes back if that
+    /// capture is cancelled.
+    hidden_for_capture: bool,
 }
 
 impl DrawerModel {
     pub fn snapshot(&self) -> DrawerState {
         self.state.clone()
+    }
+
+    pub fn hide_for_capture(&mut self) {
+        self.hidden_for_capture = true;
+    }
+
+    /// Whether the panel was hidden for a capture. True only once per hiding.
+    pub fn take_hidden_for_capture(&mut self) -> bool {
+        std::mem::take(&mut self.hidden_for_capture)
     }
 
     pub fn active_id(&self) -> Option<&str> {
@@ -345,6 +357,7 @@ impl DrawerModel {
         meta.url
             .as_ref()
             .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+            .filter(|u| !is_handoff_page(u))
             .cloned()
             .or_else(|| meta.homepage.clone())
     }
@@ -368,14 +381,6 @@ impl DrawerModel {
         false
     }
 
-    pub fn mark_ready_if_loading(&mut self, id: &str) {
-        if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == id)
-            && matches!(tab.status, TabStatus::Loading)
-        {
-            tab.status = TabStatus::Ready;
-        }
-    }
-
     pub fn note_load_started(&mut self, id: &str) {
         if let Some(meta) = self.meta.get_mut(id) {
             meta.load_started = true;
@@ -390,10 +395,37 @@ impl DrawerModel {
             return None;
         }
         let meta = self.meta.get_mut(id)?;
-        if !meta.load_started || !same_site(url, &meta.pending_inject.as_ref()?.page_url) {
+        if !meta.load_started || !is_own_page(url, &meta.pending_inject.as_ref()?.hosts) {
             return None;
         }
         meta.pending_inject.take().map(|p| p.script)
+    }
+
+    /// A page finished loading without a captcha: returns the script to run in
+    /// it, or settles the status. If the image is still waiting because the
+    /// engine sent us to another site, says so; a later page can still take it.
+    pub fn page_finished(&mut self, id: &str, url: &str) -> Option<String> {
+        let script = self.take_pending_inject(id, url);
+        if script.is_some() {
+            return script;
+        }
+        let stranded = url.starts_with("http")
+            && self
+                .meta
+                .get(id)
+                .is_some_and(|m| m.load_started && m.pending_inject.is_some());
+        if let Some(tab) = self.state.tabs.iter_mut().find(|t| t.id == id)
+            && matches!(tab.status, TabStatus::Loading)
+        {
+            tab.status = if stranded {
+                TabStatus::UploadFailed {
+                    message: upload_failed(),
+                }
+            } else {
+                TabStatus::Ready
+            };
+        }
+        None
     }
 
     /// The tab still waits for the image of `capture_id`.
@@ -418,7 +450,8 @@ pub(crate) fn detect_block_title(title: &str) -> Option<BlockKind> {
         || lower.contains("just a moment")
         || lower.contains("attention required")
         || lower.contains("unusual traffic")
-        || lower.contains("sorry")
+        // Google's captcha page; "sorry" alone is also in ordinary results.
+        || matches!(lower.trim(), "sorry..." | "sorry…")
     {
         return Some(BlockKind::Captcha);
     }
@@ -612,6 +645,53 @@ fn save_width_later(app: &AppHandle, width: u32) {
     });
 }
 
+/// Hides the panel before a capture started from it. Returns `false` when it
+/// was not on screen.
+pub(crate) fn hide_for_capture(app: &AppHandle) -> bool {
+    let Some(window) = app.get_window(DRAWER_WINDOW) else {
+        return false;
+    };
+    if !window.is_visible().unwrap_or(false) {
+        return false;
+    }
+    if let Some(rt) = app.try_state::<DrawerRuntime>()
+        && let Ok(mut model) = rt.model.lock()
+    {
+        model.hide_for_capture();
+    }
+    crate::appearance::set_window_transitions_disabled(&window, true);
+    let _ = window.hide();
+    true
+}
+
+fn take_hidden_for_capture(app: &AppHandle) -> bool {
+    app.try_state::<DrawerRuntime>().is_some_and(|rt| {
+        rt.model
+            .lock()
+            .is_ok_and(|mut m| m.take_hidden_for_capture())
+    })
+}
+
+/// The capture was cancelled: shows the panel again if it was hidden for it.
+pub(crate) fn capture_cancelled(app: &AppHandle) {
+    if !take_hidden_for_capture(app) {
+        return;
+    }
+    if let Some(window) = app.get_window(DRAWER_WINDOW) {
+        crate::appearance::set_window_transitions_disabled(&window, false);
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+/// The capture goes on without the panel, which stays closed until there is
+/// something to show, so its old image is dropped as in [`drawer_hide`].
+pub(crate) fn capture_submitted(app: &AppHandle) {
+    if take_hidden_for_capture(app) {
+        clear_last_capture(app);
+    }
+}
+
 fn clear_last_capture(app: &AppHandle) {
     let Some(rt) = app.try_state::<DrawerRuntime>() else {
         return;
@@ -727,6 +807,8 @@ fn ensure_drawer_window(app: &AppHandle, near: Option<&MonitorInfo>) -> Result<W
         }
         let ui = app.get_webview(DRAWER_UI_WEBVIEW);
         crate::appearance::apply_drawer_window(&existing, ui.as_ref(), settings.theme);
+        take_hidden_for_capture(app);
+        crate::appearance::set_window_transitions_disabled(&existing, false);
         let _ = existing.show();
         let _ = existing.set_focus();
         return Ok(existing);
@@ -978,10 +1060,7 @@ fn create_engine_webview(
                         model.set_status(&id_load, TabStatus::Blocked { kind });
                     } else {
                         // Still "loading" until the script reports a result.
-                        inject_js = model.take_pending_inject(&id_load, &url_str);
-                        if inject_js.is_none() {
-                            model.mark_ready_if_loading(&id_load);
-                        }
+                        inject_js = model.page_finished(&id_load, &url_str);
                     }
                     capture_id = model.capture_id(&id_load);
                 }
@@ -1076,9 +1155,11 @@ async fn open_engine_async(
 ) -> Result<(), String> {
     let (target_url, pending_inject) = match step {
         SearchStep::OpenUrl(u) | SearchStep::OpenHandoff(u) => (u, None),
-        SearchStep::Inject { page_url, script } => {
-            (page_url.clone(), Some(PendingInject { page_url, script }))
-        }
+        SearchStep::Inject {
+            page_url,
+            hosts,
+            script,
+        } => (page_url, Some(PendingInject { hosts, script })),
     };
     let parsed =
         Url::parse(&target_url).map_err(|e| tr!("Invalid URL: {e}", "Некорректный URL: {e}"))?;
@@ -1334,6 +1415,14 @@ pub(crate) async fn drawer_run_action(
                 "Этот фрагмент больше недоступен — выполните новый захват"
             )
         })?;
+    if action == ActionKind::CopyImage {
+        // The panel confirms the copy, so wait for the real result.
+        return tauri::async_runtime::spawn_blocking(move || {
+            crate::actions::copy_image(&app, &captured.image)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
     crate::actions::dispatch_with_origin(&app, action, captured, true);
     Ok(())
 }
@@ -1414,7 +1503,7 @@ mod tests {
             "https://www.bing.com/visualsearch",
             Some("http://127.0.0.1:1234/abc"),
             Some(PendingInject {
-                page_url: "https://www.bing.com/images/".into(),
+                hosts: vec!["bing.com".into()],
                 script: "inject()".into(),
             }),
             1,
@@ -1521,6 +1610,12 @@ mod tests {
             model.external_url("bing").as_deref(),
             Some("https://www.bing.com/images/search?id=9")
         );
+        // The one-shot handoff page is already used up.
+        model.set_url("bing", "http://127.0.0.1:40123/token".into());
+        assert_eq!(
+            model.external_url("bing").as_deref(),
+            Some("https://www.bing.com/visualsearch")
+        );
     }
 
     #[test]
@@ -1537,7 +1632,9 @@ mod tests {
             detect_block_title("Ой! Вы не робот?"),
             Some(BlockKind::Captcha)
         );
+        assert_eq!(detect_block_title("Sorry..."), Some(BlockKind::Captcha));
         assert_eq!(detect_block_title("Yandex Images"), None);
+        assert_eq!(detect_block_title("Sorry! board game - Bing"), None);
     }
 
     #[test]
@@ -1603,11 +1700,60 @@ mod tests {
 
     #[test]
     fn image_goes_only_to_the_engines_https_site() {
-        let lens = "https://lens.google.com/";
-        assert!(same_site("https://www.google.com/?olud", lens));
-        assert!(!same_site("https://google.com.example.org/", lens));
-        assert!(!same_site("http://lens.google.com/", lens));
-        assert!(!same_site("about:blank", "about:blank"));
+        let google = ["google.com".to_owned(), "google.co.uk".to_owned()];
+        assert!(is_own_page("https://www.google.com/?olud", &google));
+        assert!(is_own_page("https://google.co.uk/", &google));
+        assert!(!is_own_page("https://google.com.example.org/", &google));
+        assert!(!is_own_page("https://notgoogle.com/", &google));
+        assert!(!is_own_page("https://example.co.uk/", &google));
+        assert!(!is_own_page("http://lens.google.com/", &google));
+        assert!(!is_own_page("about:blank", &google));
+    }
+
+    #[test]
+    fn panel_hidden_for_a_capture_comes_back_once() {
+        let mut model = DrawerModel::default();
+        assert!(!model.take_hidden_for_capture());
+        model.hide_for_capture();
+        assert!(model.take_hidden_for_capture());
+        assert!(!model.take_hidden_for_capture());
+    }
+
+    #[test]
+    fn image_left_waiting_on_a_foreign_page_is_reported() {
+        let mut model = DrawerModel::default();
+        let start = |model: &mut DrawerModel| {
+            model.set_status("bing", TabStatus::Loading);
+            model.note_load_started("bing");
+        };
+        model.open_engine_tab(
+            &EngineId("bing".into()),
+            "Bing",
+            "https://www.bing.com/",
+            Some("https://www.bing.com/images/"),
+            Some(PendingInject {
+                hosts: vec!["bing.com".into()],
+                script: "inject()".into(),
+            }),
+            1,
+        );
+        start(&mut model);
+        assert_eq!(model.page_finished("bing", "https://example.com/"), None);
+        assert!(matches!(
+            model.snapshot().tabs[0].status,
+            TabStatus::UploadFailed { .. }
+        ));
+
+        // The engine's own page still gets the image afterwards.
+        start(&mut model);
+        let script = model.page_finished("bing", "https://www.bing.com/images/");
+        assert_eq!(script.as_deref(), Some("inject()"));
+        assert_eq!(model.snapshot().tabs[0].status, TabStatus::Loading);
+
+        // Nothing is waiting any more, so any page is simply ready.
+        start(&mut model);
+        assert_eq!(model.page_finished("bing", "https://example.com/"), None);
+        assert_eq!(model.snapshot().tabs[0].status, TabStatus::Ready);
     }
 
     #[test]

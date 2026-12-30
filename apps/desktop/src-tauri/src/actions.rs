@@ -46,7 +46,7 @@ pub(crate) fn dispatch_with_origin(
     });
 }
 
-fn copy_image(app: &AppHandle, image: &RgbaImage) -> Result<(), String> {
+pub(crate) fn copy_image(app: &AppHandle, image: &RgbaImage) -> Result<(), String> {
     let tauri_img = tauri::image::Image::new(image.as_raw(), image.width(), image.height());
     app.clipboard().write_image(&tauri_img).map_err(|e| {
         tr!(

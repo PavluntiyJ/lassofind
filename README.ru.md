@@ -10,7 +10,7 @@
 </p>
 <p align="center">
   <a href="#скачать">Какой файл выбрать?</a> ·
-  <a href="CHANGELOG.md">Версия 0.2.0</a> ·
+  <a href="CHANGELOG.md">Версия 0.3.0</a> ·
   <a href="#горячие-клавиши">Горячие клавиши</a> ·
   <a href="#приватность">Приватность</a> ·
   <a href="README.md">English</a>
