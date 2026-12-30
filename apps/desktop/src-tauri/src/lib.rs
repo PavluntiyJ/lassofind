@@ -57,7 +57,7 @@ struct AppStatus {
     hotkey: HotkeySupport,
     hotkey_error: Option<String>,
     active_hotkey: Option<String>,
-    ocr_engines: Vec<String>,
+    ocr_engine: Option<String>,
     ocr_languages: Vec<LanguageTag>,
     accent_hex: Option<String>,
     accent_light_hex: Option<String>,
@@ -98,9 +98,14 @@ async fn app_status(
 
     tauri::async_runtime::spawn_blocking(move || {
         let capture = vs_platform::default_capturer().capabilities();
-        let engines = vs_platform::available_ocr_engines();
-        let ocr_engines = engines.iter().map(|e| e.name().to_owned()).collect();
-        let ocr_languages = vs_platform::ocr_languages(&engines);
+        let engine = vs_platform::default_ocr_engine();
+        let ocr_engine = engine.as_ref().map(|e| e.name().to_owned());
+        let mut ocr_languages = engine
+            .and_then(|e| e.available_languages().ok())
+            .unwrap_or_default();
+        // Different model names can map to the same language tag in the UI.
+        let mut seen = std::collections::HashSet::new();
+        ocr_languages.retain(|tag| seen.insert(tag.0.to_ascii_lowercase()));
         let accent = vs_platform::theme::system_accent();
         AppStatus {
             version,
@@ -110,7 +115,7 @@ async fn app_status(
             hotkey: hotkey::status(&app, kind),
             hotkey_error: hotkey::last_error(&app),
             active_hotkey: hotkey::current(&app),
-            ocr_engines,
+            ocr_engine,
             ocr_languages,
             accent_hex: accent.map(|a| a.accent_hex()),
             accent_light_hex: accent.map(|a| a.accent_light_hex()),
@@ -124,13 +129,6 @@ async fn app_status(
             "Не удалось получить статус приложения: {e}"
         )
     })
-}
-
-#[tauri::command]
-async fn available_ocr_languages() -> Vec<LanguageTag> {
-    tauri::async_runtime::spawn_blocking(vs_platform::available_ocr_languages)
-        .await
-        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -264,7 +262,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_status,
             accent_status,
-            available_ocr_languages,
             list_engines,
             trigger_capture,
             settings_store::get_settings,

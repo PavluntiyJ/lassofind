@@ -33,10 +33,7 @@ fn no_engine() -> String {
 
 pub(crate) fn run(app: &AppHandle, captured: &Captured, translate: bool) -> Result<(), String> {
     let settings = crate::settings_store::current(app);
-    let engine = vs_platform::available_ocr_engines()
-        .into_iter()
-        .next()
-        .ok_or_else(no_engine)?;
+    let engine = vs_platform::default_ocr_engine().ok_or_else(no_engine)?;
     let result = engine
         .recognize(&captured.image, &settings.ocr_languages)
         .map_err(|e| {

@@ -245,7 +245,7 @@ const ocrDiag = $derived.by(() =>
 );
 const linuxOcrCommands = $derived(
   status?.platform === "linux"
-    ? tesseractInstallCommands(ocrDiag.missing, status.ocrEngines.length > 0)
+    ? tesseractInstallCommands(ocrDiag.missing, status.ocrEngine !== null)
     : [],
 );
 
@@ -415,10 +415,8 @@ function commitOcrLanguages() {
 async function refreshOcrLanguages() {
   checkingOcr = true;
   try {
-    const langs = await api.availableOcrLanguages();
-    if (status) {
-      status = { ...status, ocrLanguages: langs };
-    }
+    status = await api.status();
+    const langs = status.ocrLanguages;
     showSaveToast(
       tr(`OCR languages found: ${langs.length}`, `Найдено языков OCR: ${langs.length}`),
     );
@@ -971,7 +969,7 @@ function isRequestedTag(tag: string): boolean {
 
           <div class="ocr-chips-row">
             <span class="type-caption">
-              {tr("Installed", "Установлено в системе")} ({status?.ocrEngines[0] ?? tr("OCR not found", "OCR не найден")}):
+              {tr("Installed", "Установлено в системе")} ({status?.ocrEngine ?? tr("OCR not found", "OCR не найден")}):
             </span>
             {#if (status?.ocrLanguages.length ?? 0) === 0}
               <span class="lang-chip missing">{tr("No OCR languages installed", "Нет установленных пакетов OCR")}</span>
@@ -1020,7 +1018,7 @@ function isRequestedTag(tag: string): boolean {
           <div class="fluent-infobar" data-severity="warning">
             <div class="infobar-body">
               <strong>
-                {status?.ocrEngines.length
+                {status?.ocrEngine
                   ? tr("Some OCR languages are not installed", "Установлены не все языки OCR")
                   : tr("Text recognition needs Tesseract", "Для распознавания текста нужен Tesseract")}
               </strong>

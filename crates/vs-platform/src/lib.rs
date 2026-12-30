@@ -14,7 +14,7 @@ pub mod ocr;
 pub mod session;
 pub mod theme;
 
-use vs_core::platform::{LanguageTag, OcrEngine, ScreenCapturer};
+use vs_core::platform::{OcrEngine, ScreenCapturer};
 
 /// The capturer for the current session.
 pub fn default_capturer() -> Box<dyn ScreenCapturer> {
@@ -26,39 +26,25 @@ pub fn display_watcher() -> Option<Box<dyn vs_core::platform::DisplayWatcher>> {
     display::platform_watcher()
 }
 
-/// OCR engines usable right now, best first.
-pub fn available_ocr_engines() -> Vec<Box<dyn OcrEngine>> {
-    let mut engines: Vec<Box<dyn OcrEngine>> = Vec::new();
+/// Use the same backend for recognition and language diagnostics. A language
+/// installed for Tesseract cannot be used by Windows OCR.
+pub fn default_ocr_engine() -> Option<Box<dyn OcrEngine>> {
     #[cfg(windows)]
     if let Some(winrt) = ocr::WindowsOcr::new() {
-        engines.push(Box::new(winrt));
+        return Some(Box::new(winrt));
     }
-    if let Some(tesseract) = ocr::TesseractCli::locate() {
-        engines.push(Box::new(tesseract));
-    }
-    engines
+    Some(Box::new(ocr::TesseractCli::locate()?))
 }
 
-/// Deduplicated OCR language tags installed on this machine across available engines.
-pub fn available_ocr_languages() -> Vec<LanguageTag> {
-    ocr_languages(&available_ocr_engines())
-}
-
-/// Like [`available_ocr_languages`], for engines that were already looked up.
-/// Looking them up may start a process.
-pub fn ocr_languages(engines: &[Box<dyn OcrEngine>]) -> Vec<LanguageTag> {
-    let mut out: Vec<LanguageTag> = Vec::new();
-    for engine in engines {
-        if let Ok(langs) = engine.available_languages() {
-            for lang in langs {
-                if !out
-                    .iter()
-                    .any(|existing| existing.0.eq_ignore_ascii_case(&lang.0))
-                {
-                    out.push(lang);
-                }
-            }
-        }
+#[cfg(all(test, windows))]
+#[test]
+fn prefers_installed_windows_recognizer() {
+    if let Some(winrt) = ocr::WindowsOcr::new() {
+        let engine = default_ocr_engine().expect("Windows OCR is available");
+        assert_eq!(engine.name(), winrt.name());
+        assert_eq!(
+            engine.available_languages().expect("active languages"),
+            winrt.available_languages().expect("Windows languages")
+        );
     }
-    out
 }

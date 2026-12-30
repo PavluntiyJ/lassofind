@@ -24,7 +24,7 @@ use tauri::http::{Request, Response, StatusCode, header};
 use tauri::window::Color;
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, UriSchemeContext,
-    UriSchemeResponder, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    UriSchemeResponder, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use vs_core::actions::{ActionButton, ActionKind, OverlayArm, OverlaySubmit};
 use vs_core::engines::EngineRegistry;
@@ -486,6 +486,15 @@ fn create_overlay_window(
         .transparent(true)
         .background_color(Color(0, 0, 0, 0))
         .build()?;
+    // Alt+F4 must cancel the whole capture. Destroying just this window
+    // would leave a dead entry in the pool until the monitor layout changes.
+    let handle = app.clone();
+    w.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            cancel_active(&handle);
+        }
+    });
     #[cfg(target_os = "linux")]
     wayland::prefer_native_refresh(&w);
     place(&w, bounds);
@@ -615,7 +624,7 @@ pub(crate) fn reconcile(app: &AppHandle) {
     reconcile_layout(app, &layout);
 }
 
-/// Cancels any active capture session (called from global Escape fallback).
+/// Cancels any active capture session (global Escape or a window close).
 pub(crate) fn cancel_active(app: &AppHandle) {
     #[cfg(target_os = "linux")]
     if let Some(state) = app.try_state::<OverlayState>()
@@ -883,6 +892,10 @@ pub(crate) fn overlay_ready(app: AppHandle, epoch: u64, label: String) {
 
 fn focus_overlay(window: &WebviewWindow) {
     let _ = window.set_focus();
+    // On Windows the host window can have focus while WebView2 gets no
+    // keyboard input until the first click, especially after hiding it.
+    #[cfg(windows)]
+    let _ = window.as_ref().set_focus();
     #[cfg(target_os = "linux")]
     let _ = window.with_webview(|webview| {
         use gtk::prelude::WidgetExt;
@@ -1210,6 +1223,34 @@ mod tests {
         assert!(!inner.watchdog_timed_out(3));
         inner.shown.insert("overlay-DISPLAY1-1".into());
         assert!(!inner.watchdog_timed_out(4));
+    }
+
+    #[test]
+    fn cancelling_from_one_monitor_preserves_all_mounted_windows() {
+        let layout = DisplayLayout {
+            monitors: vec![
+                mon("A", 0, 0, 2560, 1440, 1.0),
+                mon("B", 2560, 0, 1920, 1080, 1.5),
+            ],
+        };
+        let mut inner = OverlayInner::default();
+        inner.pool.plan(&layout);
+        let labels: HashSet<_> = inner
+            .pool
+            .entries
+            .values()
+            .map(|e| e.label.clone())
+            .collect();
+        inner.mounted = labels.clone();
+        inner.shown = labels.clone();
+        inner.armed_labels = labels.clone();
+        inner.active = true;
+        let hidden = inner.cancel_if_active(0).expect("active capture");
+        assert_eq!(hidden.into_iter().collect::<HashSet<_>>(), labels);
+        assert!(!inner.active);
+        assert!(inner.shown.is_empty());
+        assert!(inner.pool.plan(&layout).is_empty());
+        assert_eq!(inner.mounted, labels);
     }
 
     #[test]
