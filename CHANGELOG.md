@@ -9,6 +9,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- On Windows, Alt+F4 cancels selection on every monitor. All monitors remain
+  available for the next capture.
+- Keyboard shortcuts such as Ctrl+A work before the first click in the
+  Windows selection overlay, including on repeated captures.
+- When both Windows OCR and Tesseract are installed, settings show the
+  languages supported by the recognizer in use.
 - On Wayland, the minimize, maximize and close buttons work from the first click
   in a newly opened settings window.
 

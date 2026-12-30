@@ -25,7 +25,7 @@ export interface AppStatus extends AccentStatus {
   hotkey: HotkeySupport;
   hotkeyError: string | null;
   activeHotkey: string | null;
-  ocrEngines: string[];
+  ocrEngine: string | null;
   ocrLanguages: LanguageTag[];
 }
 
@@ -33,7 +33,6 @@ export const api = {
   status: () => invoke<AppStatus>("app_status"),
   /** Cheap: unlike `status`, does not probe OCR engines. */
   accent: () => invoke<AccentStatus>("accent_status"),
-  availableOcrLanguages: () => invoke<LanguageTag[]>("available_ocr_languages"),
   engines: () => invoke<EngineSpec[]>("list_engines"),
   settings: () => invoke<Settings>("get_settings"),
   defaultSettings: () => invoke<Settings>("default_settings"),
