@@ -37,8 +37,12 @@ pub enum SearchStep {
     /// Open this one-shot loopback page; it auto-submits the image.
     OpenHandoff(String),
     /// Drawer only: load `page_url`, then evaluate `script`
-    /// (`shared/handoff/inject.js` applied to the payload).
-    Inject { page_url: String, script: String },
+    /// (`shared/handoff/inject.js` applied to the payload) on a page of `hosts`.
+    Inject {
+        page_url: String,
+        hosts: Vec<String>,
+        script: String,
+    },
 }
 
 fn ordered_strategies(engine: &EngineSpec, target: Target) -> Vec<&Strategy> {
@@ -74,6 +78,7 @@ pub fn plan(
                 let script = render_inject_script(&payload);
                 return Ok(SearchStep::Inject {
                     page_url: payload.page_url,
+                    hosts: payload.hosts,
                     script,
                 });
             }
@@ -225,7 +230,7 @@ mod tests {
 
         let drawer = plan(lens, Target::Drawer, &image(), &ctx(), &server, &poster).unwrap();
         assert!(
-            matches!(drawer, SearchStep::Inject { page_url, script } if page_url == "https://lens.google.com/" && script.contains("google_lens"))
+            matches!(drawer, SearchStep::Inject { page_url, script, .. } if page_url == "https://lens.google.com/" && script.contains("google_lens"))
         );
     }
 

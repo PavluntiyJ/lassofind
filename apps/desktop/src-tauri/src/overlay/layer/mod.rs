@@ -106,7 +106,7 @@ impl LayerOverlay {
                 }
                 super::trace_stage(started, "overlay closed");
                 match result {
-                    Ok(Outcome::Cancelled) => {}
+                    Ok(Outcome::Cancelled) => crate::drawer::capture_cancelled(&app),
                     Ok(Outcome::Submitted {
                         action,
                         image,

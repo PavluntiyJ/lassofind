@@ -41,8 +41,14 @@ pub fn available_ocr_engines() -> Vec<Box<dyn OcrEngine>> {
 
 /// Deduplicated OCR language tags installed on this machine across available engines.
 pub fn available_ocr_languages() -> Vec<LanguageTag> {
+    ocr_languages(&available_ocr_engines())
+}
+
+/// Like [`available_ocr_languages`], for engines that were already looked up.
+/// Looking them up may start a process.
+pub fn ocr_languages(engines: &[Box<dyn OcrEngine>]) -> Vec<LanguageTag> {
     let mut out: Vec<LanguageTag> = Vec::new();
-    for engine in available_ocr_engines() {
+    for engine in engines {
         if let Ok(langs) = engine.available_languages() {
             for lang in langs {
                 if !out

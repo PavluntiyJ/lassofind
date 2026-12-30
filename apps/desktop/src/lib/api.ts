@@ -12,6 +12,7 @@ import type {
 } from "$contracts";
 
 export interface AccentStatus {
+  platform: string;
   accentHex: string | null;
   accentLightHex: string | null;
   supportsMica: boolean;
@@ -19,7 +20,6 @@ export interface AccentStatus {
 
 export interface AppStatus extends AccentStatus {
   version: string;
-  platform: string;
   session: string;
   capture: CaptureCapabilities;
   hotkey: HotkeySupport;

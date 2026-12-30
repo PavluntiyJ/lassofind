@@ -516,6 +516,7 @@ fn apply_ops(app: &AppHandle, pool: &mut PoolPlan, ops: Vec<PoolOp>, destroyed: 
     }
 }
 
+/// Closes the overlay after a capture that ends without a selection.
 fn clear_and_hide_labels(app: &AppHandle, state: &OverlayState, labels: Vec<String>) {
     state.frames.clear();
     crate::hotkey::disarm_escape(app);
@@ -525,6 +526,7 @@ fn clear_and_hide_labels(app: &AppHandle, state: &OverlayState, labels: Vec<Stri
             let _ = w.hide();
         }
     }
+    crate::drawer::capture_cancelled(app);
 }
 
 fn hide_all_and_clear(app: &AppHandle, state: &OverlayState) {
@@ -555,14 +557,7 @@ fn reconcile_layout(app: &AppHandle, layout: &DisplayLayout) {
         ops
     };
     if !labels_to_hide.is_empty() {
-        state.frames.clear();
-        crate::hotkey::disarm_escape(app);
-        for label in labels_to_hide {
-            let _ = app.emit_to(&label, "overlay:disarm", ());
-            if let Some(w) = app.get_webview_window(&label) {
-                let _ = w.hide();
-            }
-        }
+        clear_and_hide_labels(app, &state, labels_to_hide);
     }
     if ops.is_empty() {
         return;
@@ -725,6 +720,7 @@ fn dispatch_native(app: &AppHandle, action: ActionKind, image: RgbaImage, monito
         inner.epoch += 1;
         inner.epoch
     };
+    crate::drawer::capture_submitted(app);
     let captured = crate::actions::Captured {
         id,
         image: Arc::new(image),
@@ -937,14 +933,7 @@ pub(crate) fn overlay_submit(app: AppHandle, submit: OverlaySubmit) -> Result<()
         let Some(frame) = inner.raw_frames.get(&submit.monitor_id) else {
             let labels = inner.reset_session();
             drop(inner);
-            state.frames.clear();
-            crate::hotkey::disarm_escape(&app);
-            for label in labels {
-                let _ = app.emit_to(&label, "overlay:disarm", ());
-                if let Some(w) = app.get_webview_window(&label) {
-                    let _ = w.hide();
-                }
-            }
+            clear_and_hide_labels(&app, &state, labels);
             return Err(tr!(
                 "The captured frame is already gone",
                 "Кадр монитора уже освобождён"
@@ -972,6 +961,7 @@ pub(crate) fn overlay_submit(app: AppHandle, submit: OverlaySubmit) -> Result<()
         }
     }
 
+    crate::drawer::capture_submitted(&app);
     let captured = crate::actions::Captured {
         id: submit.epoch,
         image: Arc::new(cropped),

@@ -91,14 +91,14 @@ fn apply_win11_backdrop_for_drawer(
 }
 
 #[cfg(windows)]
-pub(crate) fn set_window_transitions_disabled(window: &WebviewWindow, disabled: bool) {
+pub(crate) fn set_window_transitions_disabled(window: &Window, disabled: bool) {
     if let Ok(hwnd) = window.hwnd() {
         vs_platform::theme::set_transitions_disabled(hwnd.0 as isize, disabled);
     }
 }
 
 #[cfg(not(windows))]
-pub(crate) fn set_window_transitions_disabled(_window: &WebviewWindow, _disabled: bool) {}
+pub(crate) fn set_window_transitions_disabled(_window: &Window, _disabled: bool) {}
 
 pub(crate) fn apply_main_window(window: &WebviewWindow, pref: ThemePreference) {
     let _ = window.set_theme(to_tauri_theme(pref));

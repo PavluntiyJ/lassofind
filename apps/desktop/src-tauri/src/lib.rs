@@ -69,6 +69,7 @@ struct AppStatus {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AccentStatus {
+    platform: &'static str,
     accent_hex: Option<String>,
     accent_light_hex: Option<String>,
     supports_mica: bool,
@@ -78,6 +79,7 @@ struct AccentStatus {
 async fn accent_status() -> AccentStatus {
     let accent = vs_platform::theme::system_accent();
     AccentStatus {
+        platform: std::env::consts::OS,
         accent_hex: accent.map(|a| a.accent_hex()),
         accent_light_hex: accent.map(|a| a.accent_light_hex()),
         supports_mica: appearance::supports_mica(),
@@ -96,11 +98,9 @@ async fn app_status(
 
     tauri::async_runtime::spawn_blocking(move || {
         let capture = vs_platform::default_capturer().capabilities();
-        let ocr_engines = vs_platform::available_ocr_engines()
-            .iter()
-            .map(|e| e.name().to_owned())
-            .collect();
-        let ocr_languages = vs_platform::available_ocr_languages();
+        let engines = vs_platform::available_ocr_engines();
+        let ocr_engines = engines.iter().map(|e| e.name().to_owned()).collect();
+        let ocr_languages = vs_platform::ocr_languages(&engines);
         let accent = vs_platform::theme::system_accent();
         AppStatus {
             version,
@@ -139,19 +139,25 @@ fn list_engines(state: tauri::State<'_, AppState>) -> Vec<EngineSpec> {
 }
 
 #[tauri::command]
-fn trigger_capture(app: AppHandle) {
-    if let Some(main) = app.get_webview_window("main")
+fn trigger_capture(app: AppHandle, webview: tauri::Webview) {
+    // Only a capture started from the panel hides it: with the hotkey the user
+    // may want to select something in the results.
+    let mut hidden = webview.label() == drawer::DRAWER_UI_WEBVIEW && drawer::hide_for_capture(&app);
+    if let Some(main) = app.get_window("main")
         && main.is_visible().unwrap_or(false)
     {
         appearance::set_window_transitions_disabled(&main, true);
         let _ = main.hide();
+        hidden = true;
+    }
+    if hidden {
         if overlay::hides_own_windows(&app) {
             overlay::start_capture(&app, true);
             return;
         }
         let handle = app.clone();
         std::thread::spawn(move || {
-            // Flush DWM frames and wait briefly so the hidden Settings window
+            // Flush DWM frames and wait briefly so the hidden window
             // cannot leave a translucent fade ghost in the screen capture.
             vs_platform::theme::flush_dwm();
             vs_platform::theme::flush_dwm();
@@ -172,7 +178,7 @@ pub(crate) fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let settings = settings_store::current(app);
         appearance::apply_main_window(&window, settings.theme);
-        appearance::set_window_transitions_disabled(&window, false);
+        appearance::set_window_transitions_disabled(&window.as_ref().window(), false);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();

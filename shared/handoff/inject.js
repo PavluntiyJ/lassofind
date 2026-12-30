@@ -48,21 +48,18 @@
     }
   } catch {}
 
-  // Safety: act only on the engine's own site (same registrable domain as pageUrl),
-  // so an init script armed on a webview never fires on a third-party page. Engines
-  // redirect their landing page freely (lens.google.com -> www.google.com/?olud,
-  // yandex.ru/images -> .../images/touch), so a path check would be too strict. The
-  // host must additionally stop calling it once it reports "injected" (a results
-  // page of the same engine can contain the same selectors, e.g. Bing's camera button).
-  const site = (u) => {
-    try {
-      return new URL(u, location.href).hostname.split(".").slice(-2).join(".");
-    } catch {
-      return "";
-    }
-  };
-  if (site(location.href) !== site(payload.pageUrl)) {
-    set("error", `not the engine's site: ${location.hostname}`);
+  // Safety: act only on the engine's own https site, so a script armed on a webview
+  // never fires on a third-party page. Engines redirect their landing page freely
+  // (lens.google.com -> www.google.com/?olud, yandex.ru -> yandex.com.tr), so the
+  // registry lists their domains and a path check would be too strict. The host must
+  // additionally stop calling it once it reports "injected" (a results page of the
+  // same engine can contain the same selectors, e.g. Bing's camera button).
+  const host = location.hostname;
+  const ownSite =
+    location.protocol === "https:" &&
+    payload.hosts.some((domain) => host === domain || host.endsWith(`.${domain}`));
+  if (!ownSite) {
+    set("error", `not the engine's site: ${host}`);
     return status;
   }
 

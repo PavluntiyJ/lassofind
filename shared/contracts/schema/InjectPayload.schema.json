@@ -15,6 +15,13 @@
     "filename": {
       "type": "string"
     },
+    "hosts": {
+      "description": "See [`crate::engines::InjectFileInput::hosts`].",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "imageBase64": {
       "type": "string"
     },
@@ -42,6 +49,7 @@
     "protocolVersion",
     "engineId",
     "pageUrl",
+    "hosts",
     "clickBefore",
     "inputSelector",
     "waitTimeoutMs",

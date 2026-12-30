@@ -2,6 +2,11 @@
 
 export type InjectFileInput = { pageUrl: string, 
 /**
+ * The engine's own domains, subdomains included. The image is given only
+ * to `https` pages on them; engines redirect to regional domains.
+ */
+hosts: Array<string>, 
+/**
  * Selectors clicked in order before looking for the input.
  */
 clickBefore: Array<string>, inputSelector: string, waitTimeoutMs: number, };

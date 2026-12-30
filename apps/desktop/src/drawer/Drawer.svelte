@@ -23,6 +23,8 @@ let copied = $state(false);
 let actionError = $state<string | null>(null);
 let tabsEl = $state<HTMLDivElement | null>(null);
 
+let imageCopied = $state(false);
+let imageCopyTimer: ReturnType<typeof setTimeout> | null = null;
 let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
 const activeTab = $derived<DrawerTab | undefined>(drawer.tabs.find((t) => t.id === drawer.active));
@@ -141,6 +143,24 @@ async function runOnLastCapture(action: ActionKind) {
   if (repeatId === null) return;
   try {
     await api.drawerRunAction(action, repeatId);
+  } catch (e) {
+    actionError = String(e);
+  }
+}
+
+/** The button itself confirms the copy, so the menu stays open meanwhile. */
+async function copyImage() {
+  actionError = null;
+  if (repeatId === null) return;
+  try {
+    await api.drawerRunAction({ kind: "copy_image" }, repeatId);
+    imageCopied = true;
+    if (imageCopyTimer) clearTimeout(imageCopyTimer);
+    imageCopyTimer = setTimeout(() => {
+      imageCopied = false;
+      imageCopyTimer = null;
+      pickerOpen = false;
+    }, 1600);
   } catch (e) {
     actionError = String(e);
   }
@@ -324,6 +344,7 @@ onMount(() => {
     window.removeEventListener("keydown", onKeyDown);
     window.removeEventListener("focus", onFocus);
     if (copyTimer) clearTimeout(copyTimer);
+    if (imageCopyTimer) clearTimeout(imageCopyTimer);
     for (const u of unlisteners) u();
   };
 });
@@ -531,9 +552,9 @@ onMount(() => {
           <button
             type="button"
             class="fluent-btn chip-btn"
-            onclick={() => void runOnLastCapture({ kind: "copy_image" })}
+            onclick={() => void copyImage()}
           >
-            {tr("Copy", "Копировать")}
+            {imageCopied ? tr("Copied", "Скопировано") : tr("Copy", "Копировать")}
           </button>
         </div>
       </div>
@@ -599,9 +620,9 @@ onMount(() => {
               <button
                 type="button"
                 class="fluent-btn-accent"
-                onclick={() => void runOnLastCapture({ kind: "copy_image" })}
+                onclick={() => void copyImage()}
               >
-                {tr("Copy the image", "Копировать фрагмент")}
+                {imageCopied ? tr("Copied", "Скопировано") : tr("Copy the image", "Копировать фрагмент")}
               </button>
               <button
                 type="button"
@@ -716,13 +737,24 @@ onMount(() => {
           <span>
             {tr("Missing OCR data for", "Нет данных OCR для следующих языков —")} {activeTab.content.missingLanguages.join(", ")}{tr(". Check the recognised text for errors.", ". Проверьте текст на ошибки.")}
           </span>
-          <button
-            type="button"
-            class="fluent-btn infobar-btn"
-            onclick={() => void openLanguageSettings()}
-          >
-            {tr("Language settings", "Параметры языка")}
-          </button>
+          {#if status?.platform === "windows"}
+            <button
+              type="button"
+              class="fluent-btn infobar-btn"
+              onclick={() => void openLanguageSettings()}
+            >
+              {tr("Language settings", "Параметры языка")}
+            </button>
+          {:else}
+            <button
+              type="button"
+              class="fluent-btn infobar-btn"
+              title={tr("The settings show the install commands", "Команды установки показаны в настройках")}
+              onclick={() => void api.drawerOpenSettings()}
+            >
+              {tr("How to install", "Как установить")}
+            </button>
+          {/if}
         </div>
       {/if}
 
